@@ -70,15 +70,16 @@ export function parseList(text) {
 // Резервная копия: файл приходит снаружи, поэтому берём только known-поля нужных типов.
 const str = v => typeof v === 'string';
 const num = v => typeof v === 'number' && Number.isFinite(v);
+const okId = v => str(v) && /^[a-z0-9_-]{1,40}$/i.test(v); // id попадает в HTML и адрес — только безопасные символы
 export function readBackup(obj) {
   if (!obj || obj.app !== 'words' || !Array.isArray(obj.sets)) throw new Error('Это не файл копии «Слов»');
   const sets = obj.sets
-    .filter(s => s && str(s.id) && str(s.title) && Array.isArray(s.cards))
+    .filter(s => s && okId(s.id) && str(s.title) && Array.isArray(s.cards))
     .map(s => ({
       id: s.id, title: s.title, created: num(s.created) ? s.created : Date.now(),
       ...(num(s.best) ? { best: s.best } : {}),
       cards: s.cards
-        .filter(c => c && str(c.id) && str(c.term) && str(c.def))
+        .filter(c => c && okId(c.id) && str(c.term) && str(c.def))
         .map(c => ({
           id: c.id, term: c.term, def: c.def,
           ...(str(c.img) && c.img.startsWith('data:image/') ? { img: c.img } : {}),

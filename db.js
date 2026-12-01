@@ -8,11 +8,14 @@ const open = () => new Promise((ok, fail) => {
     r.result.createObjectStore('sets', { keyPath: 'id' });
     r.result.createObjectStore('meta', { keyPath: 'id' });
   };
-  r.onsuccess = () => ok(r.result);
+  r.onsuccess = () => {
+    r.result.onclose = () => { dbp = null; }; // iPhone иногда закрывает базу, пока приложение в фоне
+    ok(r.result);
+  };
   r.onerror = () => fail(r.error);
 });
 
-function tx(store, mode, fn) {
+function once(store, mode, fn) {
   dbp ??= open();
   return dbp.then(db => new Promise((ok, fail) => {
     const t = db.transaction(store, mode);
@@ -21,6 +24,9 @@ function tx(store, mode, fn) {
     t.onerror = t.onabort = () => fail(t.error);
   }));
 }
+
+// Если соединение умерло — открываем заново и пробуем ещё раз.
+const tx = (store, mode, fn) => once(store, mode, fn).catch(() => { dbp = null; return once(store, mode, fn); });
 
 export const allSets = () => tx('sets', 'readonly', s => s.getAll());
 export const saveSet = set => tx('sets', 'readwrite', s => s.put(set));

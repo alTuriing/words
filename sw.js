@@ -1,11 +1,14 @@
-// Работа без интернета: отдаём файлы из кэша сразу, а в фоне подтягиваем свежие.
-// Новая версия сайта появится при следующем открытии. При правке файлов меняй VERSION.
-const VERSION = 'v1';
+// Работа без интернета: все файлы кладутся в кэш разом при установке и отдаются только из него —
+// так не бывает смеси старых и новых файлов. Новая версия = новый VERSION: браузер увидит,
+// что sw.js изменился, скачает весь набор файлов заново, и при следующем открытии будет новая версия.
+const VERSION = 'v2';
 const FILES = ['./', 'index.html', 'app.js', 'store.js', 'db.js', 'learn.js', 'srs.js', 'quiz.js',
   'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION)
+    .then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -16,13 +19,7 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(caches.open(VERSION).then(async cache => {
-    const hit = await cache.match(e.request, { ignoreSearch: true });
-    const fresh = fetch(e.request).then(r => {
-      if (r.ok) cache.put(e.request, r.clone());
-      return r;
-    }).catch(() => hit);
-    if (hit) { e.waitUntil(fresh); return hit; }
-    return fresh;
-  }));
+  e.respondWith(caches.open(VERSION)
+    .then(c => c.match(e.request, { ignoreSearch: true }))
+    .then(hit => hit ?? fetch(e.request)));
 });

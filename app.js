@@ -323,7 +323,11 @@ function runner({ next, onAnswer, head, done }) {
       [...opts.children].forEach(x => q.options[x.dataset.i] === q.card.def && x.classList.add('good'));
       if (!ok) b.classList.add('bad');
       go(q, ok);
-      if (ok) return setTimeout(ask, 500);
+      if (ok) {
+        // Если дальше ввод — переходим сразу, внутри нажатия: иначе iPhone не покажет клавиатуру.
+        if (next()?.type === 'write') return ask('<p class="good">Верно ✓</p>');
+        return setTimeout(() => opts.isConnected && ask(), 500); // ушёл с экрана — не догоняем
+      }
       app.querySelector('#fb').innerHTML = '<button id="nx" class="big">Дальше</button>';
       app.querySelector('#nx').onclick = () => ask();
     };
@@ -455,7 +459,7 @@ function runTest(set, qs) {
     const t = esc(q.card.term);
     let body;
     if (q.type === 'choice') body = `<p class="qt">${pic(q.card)}${t}</p>${q.options.map(o => `<label class="opt"><input type="radio" name="${name}" value="${esc(o)}"> ${esc(o)}</label>`).join('')}`;
-    else if (q.type === 'write') body = `<p class="qt">${pic(q.card)}${esc(q.card.def)}</p><input name="${name}" placeholder="По-английски" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" lang="en">`;
+    else if (q.type === 'write') body = `<p class="qt">${pic(q.card)}${esc(q.card.def)}</p><input name="${name}" placeholder="По-английски" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" lang="en" enterkeyhint="done">`;
     else if (q.type === 'tf') body = `<p class="qt">${t} — ${esc(q.shown)}</p><div class="row"><label class="opt"><input type="radio" name="${name}" value="true"> Верно</label><label class="opt"><input type="radio" name="${name}" value="false"> Неверно</label></div>`;
     else body = `<div class="row between"><span class="qt">${t}</span><select name="${name}"><option value="">—</option>${q.options.map(o => `<option>${esc(o)}</option>`).join('')}</select></div>`;
     let hdr = '';
@@ -465,6 +469,10 @@ function runTest(set, qs) {
   };
   app.innerHTML = `${back(set)}<h1>Тест · ${qs.length}</h1><form id="quiz">${qs.map(item).join('')}<button class="big">Проверить</button></form>`;
   const form = app.querySelector('#quiz');
+  // Return в поле ответа не должен сдавать весь тест — только закрывает клавиатуру.
+  form.onkeydown = e => {
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); e.target.blur(); }
+  };
   form.onsubmit = e => {
     e.preventDefault();
     const fd = new FormData(form);
@@ -495,7 +503,7 @@ function viewMatch(set) {
   app.innerHTML = `${back(set)}<h1>Пары</h1><p>Соедини слово с переводом как можно быстрее. За ошибку +1 секунда.</p>
     <p class="muted">${best()}</p><button id="go" class="big">Начать</button>`;
   app.querySelector('#go').onclick = () => {
-    const picked = L.shuffle(set.cards).slice(0, 6);
+    const picked = L.pickDistinct(set.cards, 6);
     const tiles = L.shuffle(picked.flatMap(c => [{ id: c.id, text: c.term, en: 1 }, { id: c.id, text: c.def }]));
     const t0 = performance.now();
     let penalty = 0, sel = null, left = picked.length;

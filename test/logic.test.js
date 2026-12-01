@@ -143,4 +143,30 @@ test('резервная копия: туда-обратно и защита о�
     { id: 'a', term: 'a', def: 'b', img: 'javascript:alert(1)', lvl: 'NaN', evil: 1 }, { id: 1 }] }, null], days: ['x', 5] });
   assert.deepEqual(junk.sets[0].cards, [{ id: 'a', term: 'a', def: 'b' }]);
   assert.deepEqual(junk.days, []);
+  const evil = S.readBackup({ app: 'words', sets: [
+    { id: 'x"><img src=x onerror=alert(1)>', title: 't', cards: [] },
+    { id: 'a/b', title: 't', cards: [] },
+    { id: 'ok', title: 't', cards: [{ id: '"><svg onload=1>', term: 'a', def: 'b' }] }] });
+  assert.deepEqual(evil.sets.map(s => s.id), ['ok'], 'опасные id наборов отброшены');
+  assert.deepEqual(evil.sets[0].cards, [], 'опасные id слов отброшены');
+});
+
+test('апострофы: прямой и «умный» с iPhone считаются одинаковыми', () => {
+  assert.ok(L.isCorrect("don't", 'don’t'));
+  assert.ok(L.isCorrect('don’t', "don't"));
+});
+
+test('«Пары»: без одинаковых плиток', () => {
+  const cards = [
+    { id: '1', term: 'bank', def: 'банк' }, { id: '2', term: 'bank', def: 'берег' },
+    { id: '3', term: 'Apple', def: 'яблоко' }, { id: '4', term: 'apple', def: 'яблоко' },
+    { id: '5', term: 'run', def: 'бежать' }, { id: '6', term: 'jog', def: 'бежать' },
+    { id: '7', term: 'cat', def: 'кот' },
+  ];
+  for (let seed = 1; seed < 50; seed++) {
+    const p = L.pickDistinct(cards, 6, seeded(seed));
+    assert.equal(new Set(p.map(c => L.norm(c.term))).size, p.length);
+    assert.equal(new Set(p.map(c => L.norm(c.def))).size, p.length);
+    assert.equal(p.length, 4);
+  }
 });

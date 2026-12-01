@@ -13,7 +13,7 @@ export function shuffle(arr, rnd = Math.random) {
 }
 
 // Сравнение без учёта регистра, ё/е, знаков препинания и начального «to ».
-export const norm = s => String(s ?? '').toLowerCase().replace(/ё/g, 'е')
+export const norm = s => String(s ?? '').toLowerCase().replace(/ё/g, 'е').replace(/[’‘ʼ`]/g, "'")
   .replace(/[.!?,;:"«»()]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^to /, '');
 
 // Если в карточке несколько вариантов через «/ , ;» — подходит любой.
@@ -21,6 +21,19 @@ export function isCorrect(answer, expected) {
   const a = norm(answer);
   if (!a) return false;
   return [expected, ...String(expected).split(/[/,;]/)].some(v => norm(v) === a);
+}
+
+// Для игры «Пары»: n слов без повторов ни в слове, ни в переводе — иначе две одинаковые плитки не различить.
+export function pickDistinct(cards, n, rnd = Math.random) {
+  const seen = new Set(), out = [];
+  for (const c of shuffle(cards, rnd)) {
+    if (out.length >= n) break;
+    const t = norm(c.term) + '\u0000', d = '\u0000' + norm(c.def);
+    if (seen.has(t) || seen.has(d)) continue;
+    seen.add(t).add(d);
+    out.push(c);
+  }
+  return out;
 }
 
 export function startLearn(cards, rnd = Math.random) {
