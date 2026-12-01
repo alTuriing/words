@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as S from '../store.js';
+import * as L from '../learn.js';
+import * as R from '../srs.js';
+import * as Q from '../quiz.js';
+
+// Живой список в том виде, как его вставляют: из Quizlet (через таб) и вручную (разные тире).
+const PASTE = [
+  'achieve\tдостигать',
+  'to run - бежать, управлять',
+  'well-known — известный',
+  'reliable – надёжный',
+  'though = хотя',
+  'meaningful-значимый',            // дефис без пробелов — не разделитель
+  '',
+  'ab - ',                           // нет перевода
+  'look forward to - с нетерпением ждать',
+  'get used to — привыкать',
+  'appointment - встреча (по записи)',
+];
+
+const seeded = (seed = 1) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+
+function demoSet() {
+  const { cards } = S.parseList(PASTE.join('\n'));
+  return cards.reduce((s, c) => S.addCard(s, c.term, c.def), S.newSet('Unit 5'));
+}
+
+test('вставка списка: все разделители и плохие строки', () => {
+  const { cards, bad } = S.parseList(PASTE.join('\r\n'));
+  assert.equal(cards.length, 8);
+  assert.deepEqual(cards[0], { term: 'achieve', def: 'достигать' });
+  assert.deepEqual(cards[2], { term: 'well-known', def: 'известный' });
+  assert.deepEqual(cards[1], { term: 'to run', def: 'бежать, управлять' });
+  assert.deepEqual(bad, ['meaningful-значимый', 'ab -']);
+});
+
+test('набор: добавить, исправить, удалить, фото', () => {
+  let s = S.newSet('  Мой   набор ');
+  assert.equal(s.title, 'Мой набор');
+  assert.throws(() => S.newSet('  '));
+  s = S.addCard(s, ' apple ', 'яблоко', 'data:image/jpeg;base64,AAA');
+  assert.throws(() => S.addCard(s, 'pear', ' '));
+  const id = s.cards[0].id;
+  const before = s;
+  s = S.editCard(s, id, 'apple', 'яблоко (фрукт)');
+  assert.equal(s.cards[0].img, 'data:image/jpeg;base64,AAA', 'фото сохраняется, если не трогали');
+  assert.equal(before.cards[0].def, 'яблоко', 'старый набор не меняется');
+  s = S.editCard(s, id, 'apple', 'яблоко', null);
+  assert.equal(s.cards[0].img, undefined, 'фото убрано');
+  assert.throws(() => S.editCard(s, 'нет', 'a', 'b'));
+  assert.equal(S.removeCard(s, id).cards.length, 0);
+});
+
+test('проверка ответа: регистр, ё, to, варианты', () => {
+  assert.ok(L.isCorrect('Achieve ', 'achieve'));
+  assert.ok(L.isCorrect('run', 'to run'));
+  assert.ok(L.isCorrect('to run', 'run'));
+  assert.ok(L.isCorrect('get used to', 'get used to'));
+  assert.ok(L.isCorrect('look forward to', 'look forward to'));
+  assert.ok(L.isCorrect('colour', 'color / colour'));
+  assert.ok(!L.isCorrect('', 'achieve'));
+  assert.ok(!L.isCorrect('achive', 'achieve'));
+  assert.ok(L.isCorrect('ещё', 'еще'));
+});
+
+test('заучивание: доходит до конца, ошибка возвращает слово', () => {
+  const set = demoSet();
+  const s = L.startLearn(set.cards, seeded(7));
+  let steps = 0, firstWrong = true;
+  for (let q; (q = L.next(s)); steps++) {
+    assert.ok(steps < 1000, 'зациклилось');
+    assert.ok(s.queue.length <= L.ROUND);
+    if (q.type === 'choice') {
+      assert.ok(q.options.includes(q.card.def));
+      assert.equal(new Set(q.options).size, q.options.length, 'варианты не повторяются');
+      assert.equal(q.options.length, Math.min(4, set.cards.length));
+    }
+    const ok = !(firstWrong && q.type === 'write');
+    if (!ok) { firstWrong = false; assert.equal(s.level.get(q.card.id), 1); }
+    L.answer(s, ok);
+    if (!ok) assert.equal(s.queue.at(-1).id, q.card.id, 'ошибка уходит в конец раунда');
+  }
+  assert.equal(L.learned(s), set.cards.length);
+  assert.equal(steps, set.cards.length * 2 + 1);
+});
+
+test('заучивание продолжается с сохранённого уровня', () => {
+  const set = demoSet();
+  const cards = set.cards.map((c, i) => ({ ...c, lvl: i < 3 ? 2 : 1 }));
+  const s = L.startLearn(cards, seeded(3));
+  assert.equal(L.learned(s), 3);
+  assert.equal(L.next(s).type, 'write');
+});
+
+test('расписание: интервалы, ошибка — на завтра, серия дней', () => {
+  const now = new Date(2026, 11, 2, 21, 30).getTime();
+  const day = n => new Date(2026, 11, 2 + n).getTime();
+  assert.deepEqual(R.schedule(now), { box: 0, due: day(1) });
+  let c = { ...R.schedule(now) };
+  assert.ok(!R.isDue(c, now));
+  assert.ok(R.isDue(c, day(1)));
+  const got = [];
+  for (let i = 0; i < 8; i++) { c = R.review(c, true, now); got.push((c.due - day(0)) / 864e5); }
+  assert.deepEqual(got.map(Math.round), [3, 7, 14, 30, 60, 120, 120, 120]);
+  assert.deepEqual(R.review(c, false, now), { box: 0, due: day(1) });
+  assert.equal(R.dayKey(now), '2026-12-02');
+  assert.equal(R.streak(['2026-11-30', '2026-12-01', '2026-12-02'], now), 3);
+  assert.equal(R.streak(['2026-11-30', '2026-12-01'], now), 2, 'сегодня ещё не занимался — серия жива');
+  assert.equal(R.streak(['2026-11-29'], now), 0);
+});
+
+test('тест: нужное число вопросов, все типы, проверка', () => {
+  const set = demoSet();
+  const types = Object.keys(Q.TYPES);
+  const qs = Q.makeQuiz(set.cards, 8, types, seeded(5));
+  assert.equal(qs.length, 8);
+  assert.equal(new Set(qs.map(q => q.card.id)).size, 8, 'слова не повторяются');
+  for (const t of types) assert.ok(qs.some(q => q.type === t), `есть тип ${t}`);
+  for (const q of qs) {
+    const right = q.type === 'write' ? q.card.term : q.type === 'tf' ? String(q.truth) : q.card.def;
+    assert.ok(Q.check(q, right), `${q.type}: верный ответ принят`);
+    assert.ok(!Q.check(q, q.type === 'tf' ? String(!q.truth) : 'ерунда'), `${q.type}: неверный отклонён`);
+    if (q.type === 'tf' && !q.truth) assert.notEqual(q.shown, q.card.def);
+    if (q.type === 'match') assert.ok(q.options.includes(q.card.def));
+  }
+  assert.equal(Q.makeQuiz(set.cards, 3, ['match'], seeded(1)).length, 3);
+  assert.equal(Q.makeQuiz(set.cards, 1, ['match'], seeded(1))[0].type, 'choice', 'одно слово в пары не соединить');
+});
+
+test('резервная копия: туда-обратно и защита от мусора', () => {
+  let set = demoSet();
+  set = S.addCard(set, 'cat', 'кот', 'data:image/jpeg;base64,AAA');
+  set = S.patchCard(set, set.cards[0].id, { lvl: 2, box: 1, due: 123 });
+  const file = JSON.parse(JSON.stringify({ app: 'words', v: 1, sets: [set], days: ['2026-12-02'] }));
+  const back = S.readBackup(file);
+  assert.deepEqual(back.sets[0].cards, set.cards);
+  assert.equal(back.sets[0].title, set.title);
+  assert.deepEqual(back.days, ['2026-12-02']);
+  assert.throws(() => S.readBackup({ sets: [] }));
+  const junk = S.readBackup({ app: 'words', sets: [{ id: 'x', title: 't', cards: [
+    { id: 'a', term: 'a', def: 'b', img: 'javascript:alert(1)', lvl: 'NaN', evil: 1 }, { id: 1 }] }, null], days: ['x', 5] });
+  assert.deepEqual(junk.sets[0].cards, [{ id: 'a', term: 'a', def: 'b' }]);
+  assert.deepEqual(junk.days, []);
+});
