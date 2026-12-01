@@ -36,7 +36,8 @@ const pref = (k, v) => {
 };
 const back = set => `<a href="#/set/${set.id}" class="back">‹ ${esc(set.title)}</a>`;
 const pic = c => (c.img ? `<img class="pic" src="${esc(c.img)}" alt="">` : '');
-const plural = (n, a, b, c) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? b : c}`;
+const word = (n, a, b, c) => (n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? b : c);
+const plural = (n, a, b, c) => `${n} ${word(n, a, b, c)}`;
 
 // Фото: уменьшаем до 600px и JPEG, чтобы не забивать память телефона.
 async function readPhoto(file) {
@@ -89,9 +90,10 @@ function viewHome() {
   const all = sets.flatMap(s => s.cards);
   const due = all.filter(c => R.isDue(c)).length;
   const learned = all.filter(c => (c.lvl ?? 0) >= 2).length;
+  const days = R.streak(meta.days);
   app.innerHTML = `<h1>Мои слова</h1>
   <div class="stats">
-    <div><b>${R.streak(meta.days)}</b><small>дней подряд</small></div>
+    <div><b>${days}</b><small>${word(days, 'день', 'дня', 'дней')} подряд</small></div>
     <div><b>${learned}</b><small>выучено из ${all.length}</small></div>
     <div><b>${due}</b><small>повторить сегодня</small></div>
   </div>
