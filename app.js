@@ -504,6 +504,7 @@ function viewMatch(set) {
     <p class="muted">${best()}</p><button id="go" class="big">Начать</button>`;
   app.querySelector('#go').onclick = () => {
     const picked = L.pickDistinct(set.cards, 6);
+    if (picked.length < 3) return alert('Для игры нужно хотя бы 3 разных слова с разными переводами.');
     const tiles = L.shuffle(picked.flatMap(c => [{ id: c.id, text: c.term, en: 1 }, { id: c.id, text: c.def }]));
     const t0 = performance.now();
     let penalty = 0, sel = null, left = picked.length;

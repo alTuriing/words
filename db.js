@@ -25,8 +25,15 @@ function once(store, mode, fn) {
   }));
 }
 
-// Если соединение умерло — открываем заново и пробуем ещё раз.
-const tx = (store, mode, fn) => once(store, mode, fn).catch(() => { dbp = null; return once(store, mode, fn); });
+// Если соединение умерло — открываем заново и пробуем ещё раз. Сбрасываем только упавшее соединение,
+// чтобы несколько повторов шли через одно новое и записались в том же порядке (иначе старое затрёт новое).
+function tx(store, mode, fn) {
+  const p = dbp;
+  return once(store, mode, fn).catch(() => {
+    if (dbp === p) dbp = null;
+    return once(store, mode, fn);
+  });
+}
 
 export const allSets = () => tx('sets', 'readonly', s => s.getAll());
 export const saveSet = set => tx('sets', 'readwrite', s => s.put(set));
