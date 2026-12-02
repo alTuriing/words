@@ -35,6 +35,16 @@ export function makeQuiz(cards, count, types, rnd = Math.random) {
   return qs;
 }
 
+// Что показать как правильный ответ после ошибки.
+export const correctText = q => (q.type === 'write' ? q.card.term
+  : q.type === 'tf' ? (q.truth ? 'Верно' : `Неверно, «${q.card.term}» — это «${q.card.def}»`) : q.card.def);
+
+// results[i]: undefined — ещё не ответил, true/false — верно/неверно.
+export function tally(results) {
+  const answered = results.filter(r => r !== undefined).length;
+  return { answered, right: results.filter(r => r === true).length, done: answered === results.length };
+}
+
 // a — то, что ответил человек: текст, выбранный перевод или 'true' / 'false'.
 export function check(q, a) {
   if (q.type === 'write') return isCorrect(a, q.card.term);

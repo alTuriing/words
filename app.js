@@ -546,7 +546,7 @@ function runTest(set, qs) {
     const t = esc(q.card.term);
     let body;
     if (q.type === 'choice') body = `<p class="qt">${pic(q.card)}${t}</p>${q.options.map(o => `<label class="opt"><input type="radio" name="${name}" value="${esc(o)}"> ${esc(o)}</label>`).join('')}`;
-    else if (q.type === 'write') body = `<p class="qt">${pic(q.card)}${esc(q.card.def)}</p><input name="${name}" placeholder="По-английски" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" lang="en" enterkeyhint="done">`;
+    else if (q.type === 'write') body = `<p class="qt">${pic(q.card)}${esc(q.card.def)}</p><div class="row"><input name="${name}" placeholder="По-английски" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" lang="en" enterkeyhint="done"><button type="button" class="small" data-ans>Ответить</button></div>`;
     else if (q.type === 'tf') body = `<p class="qt">${t} — ${esc(q.shown)}</p><div class="row"><label class="opt"><input type="radio" name="${name}" value="true"> Верно</label><label class="opt"><input type="radio" name="${name}" value="false"> Неверно</label></div>`;
     else body = `<div class="row between"><span class="qt">${t}</span><select name="${name}"><option value="">—</option>${q.options.map(o => `<option>${esc(o)}</option>`).join('')}</select></div>`;
     let hdr = '';
@@ -554,33 +554,86 @@ function runTest(set, qs) {
     lastGroup = q.type === 'match' ? q.group : null;
     return `${hdr}<div class="tq" data-i="${i}"><span class="num">${i + 1}</span>${body}<div class="ans"></div></div>`;
   };
-  app.innerHTML = `${back(set)}<h1>Тест · ${qs.length}</h1><form id="quiz">${qs.map(item).join('')}<button class="big">Проверить</button></form>`;
+  app.innerHTML = `${back(set)}<h1>Тест · ${qs.length}</h1><div id="tprog" class="tprog"></div>
+    <form id="quiz">${qs.map(item).join('')}<div id="tend"><button class="big ghost">Закончить тест</button></div></form>`;
   const form = app.querySelector('#quiz');
-  // Return в поле ответа не должен сдавать весь тест — только закрывает клавиатуру.
-  form.onkeydown = e => {
-    if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); e.target.blur(); }
+  const results = new Array(qs.length); // undefined — ещё не ответил
+  let finished = false;
+  const box = i => form.querySelector(`[data-i="${i}"]`);
+  const progress = () => {
+    const t = Q.tally(results);
+    app.querySelector('#tprog').textContent = `Отвечено ${t.answered} из ${qs.length} · верно ${t.right}`;
+    if (t.done) finish();
   };
+  const paint = i => {
+    const el = box(i), q = qs[i], ok = results[i];
+    el.classList.remove('good', 'bad');
+    el.classList.add(ok ? 'good' : 'bad');
+    el.querySelectorAll('input,select,[data-ans]').forEach(x => { x.disabled = true; });
+    const typed = q.type === 'write' && el.querySelector('input').value.trim();
+    el.querySelector('.ans').innerHTML = ok ? '<span class="good-text">Верно ✓</span>'
+      : `${typed || q.type !== 'write' ? '' : 'Нет ответа. '}Правильно: <b>${esc(Q.correctText(q))}</b>`
+        + (typed ? ' <button type="button" class="ghost small" data-right>Я ответил правильно</button>' : '');
+  };
+  // Проверяем вопрос сразу, как только на него ответили.
+  const grade = (i, value) => {
+    if (finished || results[i] !== undefined) return;
+    if (qs[i].type === 'write' ? !String(value).trim() : !value) return;
+    markDay();
+    results[i] = Q.check(qs[i], value);
+    paint(i);
+    if (results[i] && qs[i].type === 'write') speak(qs[i].card.term);
+    progress();
+  };
+  const idx = el => Number(el.closest('[data-i]')?.dataset.i);
+  form.onchange = e => { if (e.target.type === 'radio' || e.target.tagName === 'SELECT') grade(idx(e.target), e.target.value); };
+  form.onkeydown = e => {
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+    e.preventDefault(); // Return не сдаёт весь тест — проверяет только этот вопрос
+    if (e.target.type !== 'text') return; // Enter на кружке выбора (внешняя клавиатура) ничего не отвечает
+    const i = idx(e.target);
+    // Следующий вопрос тоже с вводом — сначала переводим туда курсор, потом проверяем
+    // (иначе поле блокируется раньше и iPhone может спрятать клавиатуру).
+    const nxt = e.target.value.trim() && results[i] === undefined && qs[i + 1]?.type === 'write'
+      && results[i + 1] === undefined && box(i + 1).querySelector('input');
+    if (nxt) nxt.focus(); else e.target.blur();
+    grade(i, e.target.value);
+  };
+  form.onclick = e => {
+    if (e.target.closest('[data-ans]')) { const i = idx(e.target); grade(i, box(i).querySelector('input').value); }
+    if (e.target.closest('[data-right]')) {
+      const i = idx(e.target);
+      results[i] = true;
+      paint(i);
+      if (finished) score(); else progress(); // и после итога можно поправить — итог пересчитается
+    }
+  };
+  // Итог: когда ответил на всё, или раньше — по кнопке (неотвеченные считаются ошибкой).
+  function finish() {
+    if (finished) return;
+    finished = true;
+    qs.forEach((q, i) => { if (results[i] === undefined) results[i] = false; paint(i); });
+    score();
+  }
+  function score() {
+    const { right } = Q.tally(results);
+    const pct = Math.round((right / qs.length) * 100);
+    app.querySelector('#tprog').textContent = `Готово · верно ${right} из ${qs.length}`;
+    app.querySelector('#tend').innerHTML = `<div class="score ${pct >= 80 ? 'good' : pct >= 50 ? '' : 'bad'}">
+      <b>${pct}%</b><span>Верно ${right} из ${qs.length}${right < qs.length ? ' · ошибки отмечены красным' : ' — без ошибок!'}</span>
+      <div class="row"><button type="button" id="again">Новый тест</button><a class="btn ghost" href="#/learn/${set.id}">Заучивание</a></div></div>`;
+    app.querySelector('#again').onclick = () => viewTest(set);
+  }
   form.onsubmit = e => {
     e.preventDefault();
-    const fd = new FormData(form);
-    const res = qs.map((q, i) => Q.check(q, fd.get(`q${i}`) ?? ''));
-    const right = res.filter(Boolean).length;
-    markDay();
-    res.forEach((ok, i) => {
-      const el = form.querySelector(`[data-i="${i}"]`);
-      el.classList.add(ok ? 'good' : 'bad');
-      const q = qs[i];
-      if (!ok) el.querySelector('.ans').innerHTML = `Правильно: <b>${esc(q.type === 'write' ? q.card.term : q.type === 'tf' ? (q.truth ? 'Верно' : `Неверно, «${q.card.term}» — это «${q.card.def}»`) : q.card.def)}</b>`;
-    });
-    form.querySelectorAll('input,select').forEach(x => { x.disabled = true; });
-    const pct = Math.round((right / qs.length) * 100);
-    form.querySelector('button').remove();
-    app.querySelector('h1').insertAdjacentHTML('afterend', `<div class="score ${pct >= 80 ? 'good' : pct >= 50 ? '' : 'bad'}">
-      <b>${pct}%</b><span>Верно ${right} из ${qs.length}${right < qs.length ? ' · ошибки отмечены красным' : ' — без ошибок!'}</span>
-      <div class="row"><button id="again">Новый тест</button><a class="btn ghost" href="#/learn/${set.id}">Заучивание</a></div></div>`);
-    app.querySelector('#again').onclick = () => viewTest(set);
-    window.scrollTo(0, 0);
+    // Набранные, но не отправленные слова сначала проверяем — иначе верный ответ ушёл бы в ошибки.
+    qs.forEach((q, i) => { if (q.type === 'write') grade(i, box(i).querySelector('input').value); });
+    if (finished) return; // проверка могла сама закончить тест
+    const left = qs.length - Q.tally(results).answered;
+    if (left && !confirm(`Ещё ${left} без ответа — они засчитаются как ошибки. Закончить?`)) return;
+    finish();
   };
+  progress();
 }
 
 // ---------- игра «Пары» ----------

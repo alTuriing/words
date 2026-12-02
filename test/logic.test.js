@@ -175,6 +175,21 @@ test('тест: нужное число вопросов, все типы, пр�
   assert.equal(Q.makeQuiz(set.cards, 1, ['match'], seeded(1))[0].type, 'choice', 'одно слово в пары не соединить');
 });
 
+test('тест: счётчик ответов и текст правильного ответа', () => {
+  const r = new Array(4);
+  assert.deepEqual(Q.tally(r), { answered: 0, right: 0, done: false });
+  r[0] = true; r[2] = false;
+  assert.deepEqual(Q.tally(r), { answered: 2, right: 1, done: false });
+  r[1] = true; r[3] = true;
+  assert.deepEqual(Q.tally(r), { answered: 4, right: 3, done: true });
+  const card = { term: 'lure', def: 'приманивать' };
+  assert.equal(Q.correctText({ type: 'write', card }), 'lure');
+  assert.equal(Q.correctText({ type: 'choice', card }), 'приманивать');
+  assert.equal(Q.correctText({ type: 'match', card }), 'приманивать');
+  assert.equal(Q.correctText({ type: 'tf', card, truth: true }), 'Верно');
+  assert.equal(Q.correctText({ type: 'tf', card, truth: false }), 'Неверно, «lure» — это «приманивать»');
+});
+
 test('резервная копия: туда-обратно и защита от мусора', () => {
   let set = demoSet();
   set = S.addCard(set, 'cat', 'кот', 'data:image/jpeg;base64,AAA');
