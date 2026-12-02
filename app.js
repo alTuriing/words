@@ -116,29 +116,80 @@ function viewHome() {
 // Нет сети — раздел просто не показывается.
 async function readySets(box) {
   let list;
-  try { list = await (await fetch('sets/index.json', { cache: 'no-cache' })).json(); } catch { return; }
-  list = (Array.isArray(list) ? list : []).filter(r => typeof r?.title === 'string' && r.title.trim() && /^[a-z0-9_-]+\.txt$/i.test(r.file));
+  try { list = await getJSON('sets/index.json'); } catch { return; }
+  list = (Array.isArray(list) ? list : [])
+    .filter(r => typeof r?.title === 'string' && r.title.trim() && /^[a-z0-9_-]+\.txt$/i.test(r.file))
+    .map(r => ({ ...r, images: /^[a-z0-9_-]+$/i.test(r.images ?? '') ? r.images : null }));
   if (!list.length || !box.isConnected) return;
-  box.innerHTML = `<h2>Готовые наборы</h2><ul class="list">${list.map((r, i) => `<li class="word">
-    <div class="w"><b>${esc(r.title)}</b><span>${esc(r.note ?? '')}</span></div>
-    ${sets.some(s => s.src === r.file) ? '<span class="muted small">уже добавлен</span>' : `<button data-i="${i}" class="small">Добавить</button>`}</li>`).join('')}</ul>`;
+  // Перечни картинок «слово → файл» (если у набора они есть).
+  const maps = await Promise.all(list.map(r => (r.images ? getJSON(`sets/img/${r.images}/index.json`).catch(() => null) : null)));
+  if (!box.isConnected) return;
+  const row = (r, i) => {
+    const have = sets.find(s => s.src === r.file);
+    const n = have && maps[i] ? S.imagesToAdd(have, maps[i]).length : 0;
+    const btn = !have ? `<button data-add="${i}" class="small">Добавить</button>`
+      : n ? `<button data-img="${i}" class="small">🖼 Картинки (${n})</button>` : '<span class="muted small">уже добавлен</span>';
+    const credits = r.images ? ` · <a href="sets/img/${r.images}/credits.html" target="_blank">авторы картинок</a>` : '';
+    return `<li class="word"><div class="w"><b>${esc(r.title)}</b><span>${esc(r.note ?? '')}${credits}</span></div>${btn}</li>`;
+  };
+  box.innerHTML = `<h2>Готовые наборы</h2><ul class="list">${list.map(row).join('')}</ul>`;
   box.onclick = async e => {
-    const b = e.target.closest('[data-i]');
+    const b = e.target.closest('[data-add],[data-img]');
     if (!b) return;
     b.disabled = true;
-    const r = list[b.dataset.i];
-    let txt;
-    try {
-      const res = await fetch(`sets/${r.file}`, { cache: 'no-cache' });
-      if (!res.ok) throw new Error(res.status); // иначе сохранили бы страницу ошибки как «слова»
-      txt = await res.text();
-    } catch { b.disabled = false; return alert('Не получилось загрузить набор — попробуй позже'); }
-    const { cards } = S.parseList(txt);
-    if (!cards.length) { b.disabled = false; return alert('В этом наборе пока нет слов'); }
-    const set = cards.reduce((s, c) => S.addCard(s, c.term, c.def), { ...S.newSet(r.title), src: r.file });
-    await save(set);
-    location.hash = `#/set/${set.id}`;
+    const i = Number(b.dataset.add ?? b.dataset.img), r = list[i];
+    let setId = sets.find(s => s.src === r.file)?.id;
+    if (b.dataset.add != null) {
+      let txt;
+      try {
+        const res = await fetch(`sets/${r.file}`, { cache: 'no-cache' });
+        if (!res.ok) throw new Error(res.status); // иначе сохранили бы страницу ошибки как «слова»
+        txt = await res.text();
+      } catch { b.disabled = false; return alert('Не получилось загрузить набор — попробуй позже'); }
+      const { cards } = S.parseList(txt);
+      if (!cards.length) { b.disabled = false; return alert('В этом наборе пока нет слов'); }
+      const set = cards.reduce((s, c) => S.addCard(s, c.term, c.def), { ...S.newSet(r.title), src: r.file });
+      await save(set);
+      setId = set.id;
+    }
+    if (setId && maps[i]) {
+      const { got, total } = await attachImages(setId, r.images, maps[i], (k, t) => { b.textContent = `Картинки ${k}/${t}…`; });
+      if (total && !got) alert('Не получилось скачать картинки — попробуй позже');
+    }
+    if (box.isConnected) location.hash = `#/set/${setId}`; // ушёл на другой экран, пока качалось, — не выдёргиваем
   };
+}
+
+const getJSON = url => fetch(url, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : Promise.reject(new Error(r.status))));
+const blobToDataURL = blob => new Promise((ok, fail) => {
+  const fr = new FileReader();
+  fr.onload = () => ok(fr.result);
+  fr.onerror = () => fail(fr.error);
+  fr.readAsDataURL(blob);
+});
+
+// Скачать картинки и вписать в набор. Пишем в самый свежий вариант набора и только туда,
+// где своей фотографии так и нет (пока качали, человек мог поставить своё фото).
+// ponytail: если во время скачивания открыть заучивание этого набора, его сохранения могут затереть картинки —
+// тогда кнопка «Картинки (N)» появится снова. Качается ~1 МБ, это секунды.
+async function attachImages(setId, dir, map, progress) {
+  const todo = S.imagesToAdd(find(setId), map);
+  const got = [];
+  for (const [k, t] of todo.entries()) {
+    progress(k, todo.length);
+    try {
+      const res = await fetch(`sets/img/${dir}/${t.file}`);
+      const blob = res.ok ? await res.blob() : null;
+      if (blob?.type.startsWith('image/')) got.push({ id: t.id, img: await blobToDataURL(blob) });
+    } catch { /* нет сети — остальное всё равно сохраним */ }
+  }
+  let cur = find(setId);
+  if (cur && got.length) {
+    const free = new Set(S.imagesToAdd(cur, map).map(t => t.id));
+    for (const g of got) if (free.has(g.id)) cur = S.patchCard(cur, g.id, { img: g.img });
+    await save(cur);
+  }
+  return { got: got.length, total: todo.length };
 }
 
 async function exportAll() {

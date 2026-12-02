@@ -55,6 +55,33 @@ test('готовый набор из Quizlet: ровно 70 слов, все р�
   assert.ok(idx.every(r => /^[a-z0-9_-]+\.txt$/i.test(r.file) && r.title.trim()), 'перечень проходит фильтр приложения');
 });
 
+test('картинки готового набора: на все 70 слов, свои фото не трогаем, опасные имена отбрасываем', async () => {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const txt = readFileSync(new URL('../sets/quizlet-1.txt', import.meta.url), 'utf8');
+  const map = JSON.parse(readFileSync(new URL('../sets/img/quizlet-1/index.json', import.meta.url), 'utf8'));
+  let set = S.parseList(txt).cards.reduce((s, c) => S.addCard(s, c.term, c.def), S.newSet('Q'));
+  const todo = S.imagesToAdd(set, map);
+  assert.equal(todo.length, 70, 'картинка есть для каждого слова');
+  for (const t of todo) assert.ok(existsSync(new URL(`../sets/img/quizlet-1/${t.file}`, import.meta.url)), `файл ${t.file} на месте`);
+  const own = set.cards.find(c => c.term === 'deer');
+  set = S.editCard(set, own.id, own.term, own.def, 'data:image/jpeg;base64,MINE');
+  assert.ok(!S.imagesToAdd(set, map).some(t => t.id === own.id), 'своё фото не заменяем');
+  assert.equal(S.imagesToAdd(set, map).length, 69);
+  set = S.editCard(set, set.cards[0].id, 'RELIC', set.cards[0].def);
+  assert.ok(S.imagesToAdd(set, map).some(t => t.id === set.cards[0].id), 'регистр букв не мешает');
+  const evil = S.imagesToAdd(set, { relic: '../../x.jpg', herring: 'a.png', deer: '01.jpg', plague: 5 });
+  assert.deepEqual(evil, [], 'чужие пути и не-jpg отброшены, у deer своё фото');
+  assert.deepEqual(S.imagesToAdd(set, null), []);
+  // убрал картинку сам — кнопка её не возвращает, и это переживает резервную копию
+  const herring = set.cards.find(c => c.term === 'herring');
+  set = S.editCard(set, herring.id, herring.term, herring.def, null);
+  assert.ok(!S.imagesToAdd(set, map).some(t => t.id === herring.id), 'убранную картинку не возвращаем');
+  const back = S.readBackup(JSON.parse(JSON.stringify({ app: 'words', sets: [set] })));
+  assert.ok(!S.imagesToAdd(back.sets[0], map).some(t => t.id === herring.id), 'и после восстановления из копии');
+  set = S.editCard(set, herring.id, herring.term, herring.def, 'data:image/jpeg;base64,NEW');
+  assert.equal(set.cards.find(c => c.id === herring.id).noImg, undefined, 'поставил новое фото — отметка снята');
+});
+
 test('набор: добавить, исправить, удалить, фото', () => {
   let s = S.newSet('  Мой   набор ');
   assert.equal(s.title, 'Мой набор');

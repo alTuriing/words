@@ -35,8 +35,8 @@ export function editCard(set, id, term, def, img) {
     cards: set.cards.map(c => {
       if (c.id !== id) return c;
       const n = { ...c, ...upd };
-      if (img === null) delete n.img;
-      else if (img) n.img = img;
+      if (img === null) { delete n.img; n.noImg = true; } // убрал сам — готовые картинки сюда больше не ставим
+      else if (img) { n.img = img; delete n.noImg; }
       return n;
     }),
   };
@@ -67,6 +67,15 @@ export function parseList(text) {
   return { cards, bad };
 }
 
+// Картинки готового набора: map — {слово: файл}. Берём только слова без своей фотографии
+// (свои фото не трогаем) и только безопасные имена файлов.
+export function imagesToAdd(set, map) {
+  const m = new Map(Object.entries(map && typeof map === 'object' ? map : {})
+    .filter(([, f]) => typeof f === 'string' && /^[a-z0-9_-]+\.jpg$/i.test(f))
+    .map(([t, f]) => [clean(t).toLowerCase(), f]));
+  return set.cards.filter(c => !c.img && !c.noImg && m.has(c.term.toLowerCase())).map(c => ({ id: c.id, file: m.get(c.term.toLowerCase()) }));
+}
+
 // Резервная копия: файл приходит снаружи, поэтому берём только known-поля нужных типов.
 const str = v => typeof v === 'string';
 const num = v => typeof v === 'number' && Number.isFinite(v);
@@ -84,6 +93,7 @@ export function readBackup(obj) {
         .map(c => ({
           id: c.id, term: c.term, def: c.def,
           ...(str(c.img) && c.img.startsWith('data:image/') ? { img: c.img } : {}),
+          ...(c.noImg === true ? { noImg: true } : {}),
           ...Object.fromEntries(['lvl', 'box', 'due'].filter(k => num(c[k])).map(k => [k, c[k]])),
         })),
     }));
