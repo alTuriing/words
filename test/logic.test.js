@@ -190,6 +190,52 @@ test('тест: счётчик ответов и текст правильног
   assert.equal(Q.correctText({ type: 'tf', card, truth: false }), 'Неверно, «lure» — это «приманивать»');
 });
 
+test('звуки: правильно/неправильно/конец, выключатель, без звука в браузере — без ошибок', async () => {
+  const SFX = await import('../sfx.js');
+  const store = {};
+  globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } };
+  const started = [];
+  class FakeAudio {
+    constructor() { this.state = 'suspended'; this.currentTime = 10; this.destination = {}; FakeAudio.n++; FakeAudio.last = this; }
+    resume() { this.state = 'running'; FakeAudio.resumed++; }
+    createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: x => x }; }
+    createOscillator() { const o = { frequency: {}, connect: g => g, start: t => started.push({ f: o.frequency.value, t, type: o.type }), stop() {} }; return o; }
+  }
+  FakeAudio.n = 0; FakeAudio.resumed = 0;
+  try {
+    SFX.play('right'); // в Node нет AudioContext — просто тишина
+    globalThis.AudioContext = FakeAudio;
+    assert.equal(SFX.enabled(), true, 'по умолчанию звуки включены');
+    SFX.play('right');
+    assert.deepEqual(started.map(s => s.f), [659.25, 987.77], '«дин-дон»: вторая нота выше');
+    assert.equal(FakeAudio.resumed, 1, 'усыплённый звук будим');
+    started.length = 0;
+    SFX.play('wrong');
+    assert.ok(started[1].f < started[0].f, '«бу-бу»: вниз');
+    started.length = 0;
+    SFX.play('done', 0.3);
+    assert.equal(started.length, 4);
+    assert.ok(started[0].t >= 10.3, 'мелодия конца начинается с задержкой');
+    started.length = 0;
+    SFX.setEnabled(false);
+    SFX.play('right'); SFX.play('nope');
+    assert.equal(started.length, 0, 'выключено — тишина');
+    SFX.setEnabled(true);
+    assert.equal(SFX.enabled(), true);
+    assert.equal(FakeAudio.n, 1, 'один звуковой движок на всё приложение');
+    // iPhone отказал разбудить звук (звонок, вызов не по нажатию) — без необработанной ошибки
+    let unhandled = 0;
+    const onUnhandled = () => { unhandled++; };
+    process.on('unhandledRejection', onUnhandled);
+    FakeAudio.last.state = 'interrupted';
+    FakeAudio.last.resume = () => Promise.reject(new Error('NotAllowedError'));
+    SFX.play('right');
+    await new Promise(r => setTimeout(r, 20));
+    process.off('unhandledRejection', onUnhandled);
+    assert.equal(unhandled, 0, 'отказ iPhone не превращается в ошибку');
+  } finally { delete globalThis.AudioContext; delete globalThis.localStorage; }
+});
+
 test('резервная копия: туда-обратно и защита от мусора', () => {
   let set = demoSet();
   set = S.addCard(set, 'cat', 'кот', 'data:image/jpeg;base64,AAA');

@@ -4,6 +4,7 @@ import * as L from './learn.js';
 import * as R from './srs.js';
 import * as Q from './quiz.js';
 import * as P from './pron.js';
+import * as SFX from './sfx.js';
 
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -93,6 +94,7 @@ function viewHome() {
     <div><b>${learned}</b><small>выучено из ${all.length}</small></div>
     <div><b>${due}</b><small>повторить сегодня</small></div>
   </div>
+  <div class="row between"><span></span><button id="sfx" class="ghost small">${SFX.enabled() ? '🔔 Звуки: вкл' : '🔕 Звуки: выкл'}</button></div>
   ${due ? `<a class="btn big" href="#/review">Повторить сегодняшние (${due})</a>` : ''}
   <ul class="list">${sets.map(s => `<li><a href="#/set/${s.id}"><b>${esc(s.title)}</b><small>${plural(s.cards.length, 'слово', 'слова', 'слов')}</small></a></li>`).join('') || '<p class="muted">Наборов пока нет — создай первый.</p>'}</ul>
   <form id="f" class="row"><input name="t" placeholder="Название нового набора"><button>Создать</button></form>
@@ -109,6 +111,12 @@ function viewHome() {
   };
   app.querySelector('#exp').onclick = exportAll;
   app.querySelector('#imp').onchange = e => importFile(e.target.files[0]);
+  app.querySelector('#sfx').onclick = e => {
+    const on = !SFX.enabled();
+    SFX.setEnabled(on);
+    e.target.textContent = on ? '🔔 Звуки: вкл' : '🔕 Звуки: выкл';
+    if (on) SFX.play('right'); // сразу слышно, как звучит
+  };
   readySets(app.querySelector('#ready'));
 }
 
@@ -385,11 +393,12 @@ function viewCards(set) {
 function runner({ next, onAnswer, head, done }) {
   const ask = note => {
     const q = next();
-    if (!q) return done();
+    if (!q) { if (answered) SFX.play('done', 0.3); return done(); } // открыл уже выученный набор — без мелодии
     if (q.type === 'choice') return askChoice(q);
     askWrite(q, note);
   };
-  const go = (q, ok) => { markDay(); onAnswer(q, ok); return ok; };
+  let answered = false;
+  const go = (q, ok) => { answered = true; markDay(); onAnswer(q, ok); return ok; };
 
   const askChoice = q => {
     app.innerHTML = `${head()}<p class="muted">Выбери перевод</p>
@@ -405,6 +414,7 @@ function runner({ next, onAnswer, head, done }) {
       if (!b || opts.dataset.done) return;
       opts.dataset.done = 1;
       const ok = q.options[b.dataset.i] === q.card.def;
+      SFX.play(ok ? 'right' : 'wrong');
       [...opts.children].forEach(x => q.options[x.dataset.i] === q.card.def && x.classList.add('good'));
       if (!ok) b.classList.add('bad');
       go(q, ok);
@@ -441,6 +451,7 @@ function runner({ next, onAnswer, head, done }) {
     input.focus();
     let wrong = false;
     const fail = () => {
+      SFX.play('wrong');
       wrong = true;
       input.readOnly = true;
       skip.hidden = true;
@@ -455,7 +466,7 @@ function runner({ next, onAnswer, head, done }) {
       e.preventDefault();
       if (wrong) { go(q, false); return ask(); }
       if (!input.value.trim()) return;
-      if (L.isCorrect(input.value, q.card.term)) { go(q, true); speak(q.card.term); ask('<p class="good">Верно ✓</p>'); } else fail();
+      if (L.isCorrect(input.value, q.card.term)) { SFX.play('right'); go(q, true); speak(q.card.term); ask('<p class="good">Верно ✓</p>'); } else fail();
     };
     skip.onclick = fail;
   };
@@ -480,7 +491,7 @@ function viewLearn(set) {
       save(set).catch(() => {});
     },
     done: () => {
-      app.innerHTML = `${back(set)}<div class="done"><h2>Все ${total} слов выучены 🎉</h2>
+      app.innerHTML = `${back(set)}<div class="done"><h2>Выучено: ${plural(total, 'слово', 'слова', 'слов')} 🎉</h2>
         <p>Завтра они появятся на главной в «Повторить сегодняшние».</p>
         <button id="reset" class="ghost">Учить заново</button> <a class="btn" href="#/test/${set.id}">Пройти тест</a></div>`;
       app.querySelector('#reset').onclick = async () => {
@@ -576,11 +587,12 @@ function runTest(set, qs) {
         + (typed ? ' <button type="button" class="ghost small" data-right>Я ответил правильно</button>' : '');
   };
   // Проверяем вопрос сразу, как только на него ответили.
-  const grade = (i, value) => {
+  const grade = (i, value, quiet = false) => {
     if (finished || results[i] !== undefined) return;
     if (qs[i].type === 'write' ? !String(value).trim() : !value) return;
     markDay();
     results[i] = Q.check(qs[i], value);
+    if (!quiet) SFX.play(results[i] ? 'right' : 'wrong');
     paint(i);
     if (results[i] && qs[i].type === 'write') speak(qs[i].card.term);
     progress();
@@ -613,6 +625,7 @@ function runTest(set, qs) {
     if (finished) return;
     finished = true;
     qs.forEach((q, i) => { if (results[i] === undefined) results[i] = false; paint(i); });
+    SFX.play('done', 0.3);
     score();
   }
   function score() {
@@ -627,7 +640,7 @@ function runTest(set, qs) {
   form.onsubmit = e => {
     e.preventDefault();
     // Набранные, но не отправленные слова сначала проверяем — иначе верный ответ ушёл бы в ошибки.
-    qs.forEach((q, i) => { if (q.type === 'write') grade(i, box(i).querySelector('input').value); });
+    qs.forEach((q, i) => { if (q.type === 'write') grade(i, box(i).querySelector('input').value, true); }); // без хора звуков
     if (finished) return; // проверка могла сама закончить тест
     const left = qs.length - Q.tally(results).answered;
     if (left && !confirm(`Ещё ${left} без ответа — они засчитаются как ошибки. Закончить?`)) return;
@@ -666,7 +679,9 @@ function viewMatch(set) {
       pair.classList.remove('sel');
       if (a.id === c.id && a.en !== c.en) {
         pair.classList.add('gone'); b.classList.add('gone');
+        SFX.play('right');
         if (--left) return;
+        SFX.play('done', 0.3);
         clearInterval(tick);
         markDay();
         const ms = performance.now() - t0 + penalty;
@@ -677,6 +692,7 @@ function viewMatch(set) {
         app.querySelector('#again').onclick = () => viewMatch(set);
       } else {
         penalty += 1000;
+        SFX.play('wrong');
         [pair, b].forEach(x => { x.classList.add('bad'); setTimeout(() => x.classList.remove('bad'), 400); });
       }
     };
