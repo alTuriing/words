@@ -36,6 +36,25 @@ test('вставка списка: все разделители и плохие
   assert.deepEqual(bad, ['meaningful-значимый', 'ab -']);
 });
 
+test('готовый набор из Quizlet: ровно 70 слов, все распознаны, без повторов', async () => {
+  const { readFileSync } = await import('node:fs');
+  const txt = readFileSync(new URL('../sets/quizlet-1.txt', import.meta.url), 'utf8');
+  const { cards, bad } = S.parseList(txt);
+  assert.deepEqual(bad, []);
+  assert.equal(cards.length, 70);
+  assert.equal(new Set(cards.map(c => L.norm(c.term))).size, 70, 'нет повторов');
+  assert.deepEqual([cards[0].term, cards[69].term], ['relic', 'hangover']);
+  // фразы и особые случаи принимаются как ответ
+  const t = term => cards.find(c => c.term === term).term;
+  assert.ok(L.isCorrect('hunch', t('to hunch')));
+  assert.ok(L.isCorrect('say what', t('say what?')));
+  assert.ok(L.isCorrect('I couldn’t agree more', t("I couldn't agree more")));
+  assert.ok(L.isCorrect('knelt', t('kneel, knelt, knelt')));
+  assert.ok(L.isCorrect('here you are', t('Here you are')));
+  const idx = JSON.parse(readFileSync(new URL('../sets/index.json', import.meta.url), 'utf8'));
+  assert.ok(idx.every(r => /^[a-z0-9_-]+\.txt$/i.test(r.file) && r.title.trim()), 'перечень проходит фильтр приложения');
+});
+
 test('набор: добавить, исправить, удалить, фото', () => {
   let s = S.newSet('  Мой   набор ');
   assert.equal(s.title, 'Мой набор');
@@ -133,10 +152,13 @@ test('резервная копия: туда-обратно и защита о�
   let set = demoSet();
   set = S.addCard(set, 'cat', 'кот', 'data:image/jpeg;base64,AAA');
   set = S.patchCard(set, set.cards[0].id, { lvl: 2, box: 1, due: 123 });
+  set = { ...set, src: 'unit1.txt', best: 4200 };
   const file = JSON.parse(JSON.stringify({ app: 'words', v: 1, sets: [set], days: ['2026-12-02'] }));
   const back = S.readBackup(file);
   assert.deepEqual(back.sets[0].cards, set.cards);
   assert.equal(back.sets[0].title, set.title);
+  assert.equal(back.sets[0].src, 'unit1.txt', 'отметка «готовый набор» переживает копию');
+  assert.equal(back.sets[0].best, 4200);
   assert.deepEqual(back.days, ['2026-12-02']);
   assert.throws(() => S.readBackup({ sets: [] }));
   const junk = S.readBackup({ app: 'words', sets: [{ id: 'x', title: 't', cards: [
@@ -154,6 +176,47 @@ test('резервная копия: туда-обратно и защита о�
 test('апострофы: прямой и «умный» с iPhone считаются одинаковыми', () => {
   assert.ok(L.isCorrect("don't", 'don’t'));
   assert.ok(L.isCorrect('don’t', "don't"));
+});
+
+test('произношение: из настоящих ответов словаря и Commons берём американскую запись mp3 и транскрипцию', async () => {
+  const { pickPron, pickMp3 } = await import('../pron.js');
+  const { readFileSync } = await import('node:fs');
+  const fx = n => JSON.parse(readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url), 'utf8'));
+  assert.deepEqual(pickPron(fx('achieve')), { curid: '1755100', ipa: '/əˈtʃiːv/' });
+  assert.equal(pickPron(fx('reliable')).curid, '1316229');
+  assert.equal(pickPron(fx('look_forward_to')).curid, '79048941', 'у фразы есть хоть какая-то запись');
+  assert.equal(pickMp3(fx('commons_1755100'), '1755100'),
+    'https://upload.wikimedia.org/wikipedia/commons/transcoded/8/83/En-us-achieve.ogg/En-us-achieve.ogg.mp3');
+  assert.equal(pickMp3(fx('commons_1755100'), '999'), null, 'чужой номер — нет записи');
+  assert.equal(pickMp3({ query: { pages: { 1: { videoinfo: [{ derivatives: [{ type: 'audio/mpeg', src: 'https://evil.example/x.mp3' }] }] } } } }, '1'), null, 'только с upload.wikimedia.org');
+  assert.equal(pickPron({ title: 'No Definitions Found' }), null, 'слова нет в словаре — читает голос телефона');
+  assert.equal(pickPron([{ phonetics: [{ audio: '' }] }]), null);
+});
+
+test('произношение: сбой сервиса не запоминается, «слово не найдено» — запоминается', async () => {
+  const { lookup } = await import('../pron.js');
+  const { readFileSync } = await import('node:fs');
+  const fx = n => readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url), 'utf8');
+  const calls = [];
+  let mode = 500;
+  const orig = globalThis.fetch;
+  globalThis.fetch = async url => {
+    calls.push(url);
+    if (url.includes('dictionaryapi') && url.includes('zzqx')) return new Response('{}', { status: 404 });
+    if (mode !== 200) return new Response('busy', { status: mode });
+    return new Response(fx(url.includes('commons') ? 'commons_1755100' : 'achieve'), { status: 200 });
+  };
+  try {
+    assert.equal(await lookup('achieve'), null, 'словарь занят (500) — пока без записи');
+    mode = 200;
+    const p = await lookup('Achieve');
+    assert.ok(p?.audio?.endsWith('En-us-achieve.ogg.mp3'), 'после сбоя пробуем снова и получаем запись');
+    assert.equal(p.ipa, '/əˈtʃiːv/');
+    assert.equal(await lookup('zzqx'), null);
+    const n = calls.length;
+    assert.equal(await lookup('zzqx'), null);
+    assert.equal(calls.length, n, '404 запомнили — второй раз не спрашиваем');
+  } finally { globalThis.fetch = orig; }
 });
 
 test('«Пары»: без одинаковых плиток', () => {

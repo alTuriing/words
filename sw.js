@@ -1,8 +1,8 @@
 // Работа без интернета: все файлы кладутся в кэш разом при установке и отдаются только из него —
 // так не бывает смеси старых и новых файлов. Новая версия = новый VERSION: браузер увидит,
 // что sw.js изменился, скачает весь набор файлов заново, и при следующем открытии будет новая версия.
-const VERSION = 'v2';
-const FILES = ['./', 'index.html', 'app.js', 'store.js', 'db.js', 'learn.js', 'srs.js', 'quiz.js',
+const VERSION = 'v3';
+const FILES = ['./', 'index.html', 'app.js', 'store.js', 'db.js', 'learn.js', 'srs.js', 'quiz.js', 'pron.js',
   'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

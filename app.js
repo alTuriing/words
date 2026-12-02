@@ -3,6 +3,7 @@ import * as DB from './db.js';
 import * as L from './learn.js';
 import * as R from './srs.js';
 import * as Q from './quiz.js';
+import * as P from './pron.js';
 
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -24,13 +25,8 @@ function markDay() {
 function tryDo(fn) { try { return fn(); } catch (e) { alert(e.message); } }
 
 // ---------- мелочи ----------
-function speak(text) {
-  if (!window.speechSynthesis) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'en-US';
-  speechSynthesis.speak(u);
-}
+const speak = text => P.say(text);
+const ipaAll = (root, queued) => root.querySelectorAll('[data-ipa]').forEach(el => P.ipaInto(el, el.dataset.ipa, queued));
 const pref = (k, v) => {
   try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { /* приватный режим */ }
 };
@@ -80,7 +76,7 @@ function route() {
   if (view === 'review') return viewReview();
   const set = id && find(id);
   if (view && !set) { location.hash = '#/'; return; }
-  window.speechSynthesis?.cancel();
+  P.stop();
   ({ set: viewSet, cards: viewCards, learn: viewLearn, test: viewTest, match: viewMatch }[view] || viewHome)(set);
   window.scrollTo(0, 0);
 }
@@ -100,6 +96,7 @@ function viewHome() {
   ${due ? `<a class="btn big" href="#/review">Повторить сегодняшние (${due})</a>` : ''}
   <ul class="list">${sets.map(s => `<li><a href="#/set/${s.id}"><b>${esc(s.title)}</b><small>${plural(s.cards.length, 'слово', 'слова', 'слов')}</small></a></li>`).join('') || '<p class="muted">Наборов пока нет — создай первый.</p>'}</ul>
   <form id="f" class="row"><input name="t" placeholder="Название нового набора"><button>Создать</button></form>
+  <div id="ready"></div>
   <h2>Резервная копия</h2>
   <p class="muted">Слова хранятся только в этом телефоне. Время от времени сохраняй копию в «Файлы» или iCloud.</p>
   <div class="row"><button id="exp" class="ghost">Сохранить копию</button><label class="btn ghost">Восстановить<input id="imp" type="file" accept=".json,application/json" hidden></label></div>`;
@@ -112,6 +109,36 @@ function viewHome() {
   };
   app.querySelector('#exp').onclick = exportAll;
   app.querySelector('#imp').onchange = e => importFile(e.target.files[0]);
+  readySets(app.querySelector('#ready'));
+}
+
+// Готовые наборы: списки слов лежат на сайте в sets/ (sets/index.json — их перечень).
+// Нет сети — раздел просто не показывается.
+async function readySets(box) {
+  let list;
+  try { list = await (await fetch('sets/index.json', { cache: 'no-cache' })).json(); } catch { return; }
+  list = (Array.isArray(list) ? list : []).filter(r => typeof r?.title === 'string' && r.title.trim() && /^[a-z0-9_-]+\.txt$/i.test(r.file));
+  if (!list.length || !box.isConnected) return;
+  box.innerHTML = `<h2>Готовые наборы</h2><ul class="list">${list.map((r, i) => `<li class="word">
+    <div class="w"><b>${esc(r.title)}</b><span>${esc(r.note ?? '')}</span></div>
+    ${sets.some(s => s.src === r.file) ? '<span class="muted small">уже добавлен</span>' : `<button data-i="${i}" class="small">Добавить</button>`}</li>`).join('')}</ul>`;
+  box.onclick = async e => {
+    const b = e.target.closest('[data-i]');
+    if (!b) return;
+    b.disabled = true;
+    const r = list[b.dataset.i];
+    let txt;
+    try {
+      const res = await fetch(`sets/${r.file}`, { cache: 'no-cache' });
+      if (!res.ok) throw new Error(res.status); // иначе сохранили бы страницу ошибки как «слова»
+      txt = await res.text();
+    } catch { b.disabled = false; return alert('Не получилось загрузить набор — попробуй позже'); }
+    const { cards } = S.parseList(txt);
+    if (!cards.length) { b.disabled = false; return alert('В этом наборе пока нет слов'); }
+    const set = cards.reduce((s, c) => S.addCard(s, c.term, c.def), { ...S.newSet(r.title), src: r.file });
+    await save(set);
+    location.hash = `#/set/${set.id}`;
+  };
 }
 
 async function exportAll() {
@@ -180,10 +207,11 @@ function viewSet(set) {
           <div class="row"><button>Сохранить</button><button type="button" data-act="cancel" class="ghost">Отмена</button></div>
         </form></li>`
       : `<li data-id="${c.id}" class="word">${c.img ? `<img class="thumb" src="${esc(c.img)}" alt="">` : ''}
-          <div class="w"><b>${esc(c.term)}</b><span>${esc(c.def)}</span></div>
+          <div class="w"><b data-act="say" lang="en">${esc(c.term)} <small class="ipa" data-ipa="${esc(c.term)}"></small></b><span>${esc(c.def)}</span></div>
           <button data-act="say" class="icon ghost" aria-label="Озвучить">🔊</button>
           <button data-act="edit" class="icon ghost" aria-label="Изменить">✎</button>
           <button data-act="del" class="icon ghost" aria-label="Удалить">✕</button></li>`)).join('');
+    ipaAll(list, true);
     const eph = list.querySelector('.eph');
     if (eph) editPhoto = photoPicker(eph, set.cards.find(c => c.id === editing).img);
   };
@@ -261,6 +289,7 @@ const empty = (set, need = 1) => {
 // ---------- карточки ----------
 function viewCards(set) {
   if (empty(set)) return;
+  P.prefetch(set.cards.map(c => c.term));
   let deck = L.shuffle(set.cards), known = 0, flipped = false;
   let ruFirst = pref('ruFirst') === '1';
   const draw = () => {
@@ -276,11 +305,13 @@ function viewCards(set) {
     <div class="row between"><span class="muted">Осталось ${deck.length} · знаю ${known}</span>
       <button id="side" class="ghost small">${ruFirst ? 'Сначала: русский' : 'Сначала: English'}</button></div>
     <button id="flip" class="flash${flipped ? ' flipped' : ''}">${flipped || !ruFirst ? pic(c) : ''}<span>${esc(flipped ? backSide : front)}</span>
+      ${(flipped ? backSide : front) === c.term ? `<small class="ipa" data-ipa="${esc(c.term)}"></small>` : ''}
       <small>${flipped ? '' : 'нажми, чтобы перевернуть'}</small></button>
     <div class="row three"><button id="no" class="ghost">← Ещё раз</button><button id="say" class="ghost">🔊</button><button id="yes">Знаю →</button></div>
     <p class="muted center">Можно смахивать карточку влево и вправо</p>`;
     const card = app.querySelector('#flip');
-    card.onclick = () => { flipped = !flipped; draw(); };
+    ipaAll(card);
+    card.onclick = () => { flipped = !flipped; draw(); if (flipped && ruFirst) speak(c.term); };
     app.querySelector('#say').onclick = () => speak(c.term);
     const yes = () => { markDay(); deck.shift(); known++; flipped = false; draw(); };
     const no = () => { markDay(); deck.push(deck.shift()); flipped = false; draw(); };
@@ -311,10 +342,11 @@ function runner({ next, onAnswer, head, done }) {
 
   const askChoice = q => {
     app.innerHTML = `${head()}<p class="muted">Выбери перевод</p>
-      <div class="q">${pic(q.card)}<span>${esc(q.card.term)}</span><button id="say" class="icon ghost">🔊</button></div>
+      <div class="q">${pic(q.card)}<span id="term" lang="en">${esc(q.card.term)}</span><small class="ipa" data-ipa="${esc(q.card.term)}"></small><button id="say" class="icon ghost">🔊</button></div>
       <div class="stack opts">${q.options.map((o, i) => `<button class="opt" data-i="${i}">${esc(o)}</button>`).join('')}</div>
       <div id="fb"></div>`;
-    app.querySelector('#say').onclick = () => speak(q.card.term);
+    ipaAll(app);
+    app.querySelector('#say').onclick = app.querySelector('#term').onclick = () => speak(q.card.term);
     speak(q.card.term);
     const opts = app.querySelector('.opts');
     opts.onclick = e => {
@@ -363,7 +395,8 @@ function runner({ next, onAnswer, head, done }) {
       skip.hidden = true;
       okBtn.textContent = 'Дальше';
       speak(q.card.term);
-      fb.innerHTML = `<p class="bad">Правильно: <b>${esc(q.card.term)}</b></p>${input.value.trim() ? '<button type="button" id="right" class="ghost small">Я ответил правильно</button>' : ''}`;
+      fb.innerHTML = `<p class="bad">Правильно: <b lang="en">${esc(q.card.term)}</b> <small class="ipa" data-ipa="${esc(q.card.term)}"></small></p>${input.value.trim() ? '<button type="button" id="right" class="ghost small">Я ответил правильно</button>' : ''}`;
+      ipaAll(fb);
       const r = app.querySelector('#right');
       if (r) r.onclick = () => { go(q, true); ask('<p class="good">Засчитано ✓</p>'); };
     };
@@ -383,6 +416,7 @@ function viewLearn(set) {
   if (empty(set)) return;
   const s = L.startLearn(set.cards);
   const total = set.cards.length;
+  P.prefetch(set.cards.map(c => c.term));
   runner({
     next: () => L.next(s),
     head: () => `${back(set)}<progress max="${total * 2}" value="${L.progress(s)}"></progress>

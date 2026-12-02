@@ -78,6 +78,7 @@ export function readBackup(obj) {
     .map(s => ({
       id: s.id, title: s.title, created: num(s.created) ? s.created : Date.now(),
       ...(num(s.best) ? { best: s.best } : {}),
+      ...(str(s.src) ? { src: s.src } : {}),
       cards: s.cards
         .filter(c => c && okId(c.id) && str(c.term) && str(c.def))
         .map(c => ({
