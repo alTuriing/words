@@ -5,6 +5,7 @@ import * as R from './srs.js';
 import * as Q from './quiz.js';
 import * as P from './pron.js';
 import * as SFX from './sfx.js';
+import * as T from './translate.js';
 
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -241,6 +242,7 @@ function viewSet(set) {
   <form id="add" class="stack card-form">
     <input name="term" placeholder="Слово (English)" autocapitalize="none" autocorrect="off" spellcheck="false" lang="en">
     <input name="def" placeholder="Перевод">
+    <div class="sugg" id="sugg"></div>
     <div class="row" id="ph"></div>
     <button>Добавить слово</button>
   </form>
@@ -301,11 +303,36 @@ function viewSet(set) {
 
   const add = app.querySelector('#add');
   const addPhoto = photoPicker(app.querySelector('#ph'));
+  // Подсказки перевода: набрал английское слово — под «Переводом» варианты, нажал — вписался.
+  const sugg = app.querySelector('#sugg');
+  let suggTimer;
+  const showSugg = async () => {
+    const term = add.term.value.trim();
+    if (!term) { sugg.innerHTML = ''; return; }
+    sugg.innerHTML = '<span class="muted small">ищу перевод…</span>';
+    const list = await T.suggest(term);
+    if (add.term.value.trim() !== term || !sugg.isConnected) return; // пока искали, слово уже поменяли
+    sugg.innerHTML = list.length
+      ? list.map(t => `<button type="button" class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join('')
+      : '<span class="muted small">подсказок нет — впиши перевод сам</span>';
+  };
+  add.term.addEventListener('input', () => {
+    clearTimeout(suggTimer);
+    sugg.innerHTML = ''; // подсказки прошлого слова сразу убираем — чтобы не нажать чужой перевод
+    suggTimer = setTimeout(showSugg, 500);
+  });
+  sugg.onclick = e => {
+    const c = e.target.closest('[data-t]');
+    if (!c) return;
+    add.def.value = c.dataset.t;
+    sugg.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === c));
+  };
   add.onsubmit = async e => {
     e.preventDefault();
     const upd = tryDo(() => S.addCard(set, add.term.value, add.def.value, addPhoto.get()));
     if (!upd) return;
     add.term.value = add.def.value = '';
+    clearTimeout(suggTimer); sugg.innerHTML = '';
     add.term.focus(); // сразу, пока не ушли в await, — иначе iPhone спрячет клавиатуру
     addPhoto.reset();
     set = upd;

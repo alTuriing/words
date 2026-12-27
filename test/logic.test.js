@@ -331,6 +331,95 @@ test('произношение: сбой сервиса не запоминае�
   } finally { globalThis.fetch = orig; }
 });
 
+test('подсказки перевода: из настоящих ответов Викисловаря и MyMemory', async () => {
+  const T = await import('../translate.js');
+  const { readFileSync } = await import('node:fs');
+  const fx = n => JSON.parse(readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url), 'utf8'));
+  assert.deepEqual(T.fromWiktionary(fx('wiktionary_carve')).slice(0, 3), ['резать', 'вырезать', 'разрезать'], 'без знаков ударения');
+  assert.ok(T.fromWiktionary(fx('wiktionary_vice')).includes('порок'));
+  assert.deepEqual(T.fromWiktionary({ parse: { wikitext: '==Russian==\n{{t|ru|не то}}' } }), [], 'только английская часть статьи');
+  assert.deepEqual(T.fromWiktionary({ parse: { wikitext: '==English==\n{{t+|ru|[[делать|делает]] [[вид]]}}\n==French==' } }), ['делает вид'], 'вики-ссылки чистим');
+  assert.deepEqual(T.fromWiktionary({ error: 'missingtitle' }), []);
+  const mm = T.fromMyMemory({ responseStatus: 200, responseData: { translatedText: 'Звучит неплохо.' }, matches: [
+    { translation: 'Звучит неплохо', quality: 74 }, { translation: 'Отличная идея', quality: '74' },
+    { translation: 'Sziasztok!', quality: 80 }, { translation: 'мусор', quality: 0 }, { translation: 'sounds good', quality: 90 }] }, 'sounds good');
+  assert.deepEqual(mm, ['Звучит неплохо', 'Отличная идея'], 'без латиницы, без повторов, только уверенные');
+  assert.throws(() => T.fromMyMemory({ responseStatus: 403, responseData: { translatedText: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS' } }, 'x'),
+    'кончился лимит — это сбой, а не «подсказок нет»');
+  // частое слово: основные переводы на подстранице
+  assert.deepEqual(T.wikiRefs(fx('wiktionary_water')), { sub: true, see: null });
+  assert.ok(T.fromWiktionary(fx('wiktionary_water_translations')).includes('вода'));
+  assert.equal(T.wikiRefs(fx('wiktionary_colour')).see, 'color', 'британское написание → американское');
+  assert.equal(T.wikiRefs({ parse: { wikitext: '==English==\n{{trans-see|hue, tint|color}}' } }).see, 'color', 'с пояснением — страница последней');
+});
+
+test('подсказки перевода: подстраница переводов первой, trans-see, сбой Викисловаря → MyMemory', async () => {
+  const T = await import('../translate.js');
+  const { readFileSync } = await import('node:fs');
+  const raw = n => readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url), 'utf8');
+  const orig = globalThis.fetch;
+  const calls = [];
+  let wikiDown = false, subDown = false;
+  globalThis.fetch = async url => {
+    const u = decodeURIComponent(url);
+    calls.push(u);
+    const page = u.match(/page=([^&]+)/)?.[1];
+    if (u.includes('wiktionary')) {
+      if (wikiDown) return new Response('busy', { status: 429 });
+      if (page === 'water' || page === 'Water') return new Response(raw('wiktionary_water'));
+      if (page === 'water/translations' || page === 'Water/translations') {
+        return subDown ? new Response('busy', { status: 429 }) : new Response(raw('wiktionary_water_translations'));
+      }
+      if (page === 'colour') return new Response(raw('wiktionary_colour'));
+      if (page === 'color') return new Response(JSON.stringify({ parse: { wikitext: '==English==\n{{t+|ru|цвет}}' } }));
+      return new Response(JSON.stringify({ error: { code: 'missingtitle' } }));
+    }
+    return new Response(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'Кот' }, matches: [] }));
+  };
+  try {
+    const water = await T.suggest('water');
+    assert.equal(water[0], 'вода', 'главное значение — первым');
+    assert.deepEqual(await T.suggest('colour'), ['цвет']);
+    // не загрузилась только подстраница — переводы с основной страницы остаются
+    subDown = true;
+    const partial = await T.suggest('Water');
+    subDown = false;
+    assert.ok(partial.includes('поливать') && !partial.includes('вода'), 'основная страница не потерялась');
+    wikiDown = true;
+    assert.deepEqual(await T.suggest('cat'), ['Кот'], 'Викисловарь ограничил запросы — спросили запасной');
+    wikiDown = false;
+    calls.length = 0;
+    await T.suggest('cat');
+    assert.ok(calls.some(u => u.includes('wiktionary')), 'результат при сбое не запомнили — спросили снова');
+  } finally { globalThis.fetch = orig; }
+});
+
+test('подсказки перевода: Викисловарь, иначе MyMemory; кэш; «to drag» → «drag»', async () => {
+  const T = await import('../translate.js');
+  const calls = [];
+  const orig = globalThis.fetch;
+  const json = (o, status = 200) => new Response(JSON.stringify(o), { status });
+  globalThis.fetch = async url => {
+    calls.push(decodeURIComponent(url));
+    if (url.includes('wiktionary') && url.includes('page=drag')) return json({ parse: { wikitext: '==English==\n{{t+|ru|тащить}} {{t|ru|волочить}}' } });
+    if (url.includes('wiktionary')) return json({ error: { code: 'missingtitle' } });
+    if (url.includes('mymemory')) return json({ responseStatus: 200, responseData: { translatedText: 'Договорились' }, matches: [] });
+    return json({}, 404);
+  };
+  try {
+    assert.deepEqual(await T.suggest('to drag'), ['тащить', 'волочить']);
+    assert.ok(calls.some(u => u.includes('page=drag')), 'ищем без «to»');
+    assert.deepEqual(await T.suggest('Sounds Good'), ['Договорились'], 'нет статьи — запасной переводчик');
+    assert.ok(calls.some(u => u.includes('page=sounds good')), 'вторая попытка — строчными');
+    const n = calls.length;
+    await T.suggest('to drag');
+    assert.equal(calls.length, n, 'повтор — из кэша');
+    assert.deepEqual(await T.suggest('порок'), [], 'русское слово не ищем');
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    assert.deepEqual(await T.suggest('ostrich'), [], 'нет сети — пусто, без ошибки');
+  } finally { globalThis.fetch = orig; }
+});
+
 test('«Пары»: без одинаковых плиток', () => {
   const cards = [
     { id: '1', term: 'bank', def: 'банк' }, { id: '2', term: 'bank', def: 'берег' },
