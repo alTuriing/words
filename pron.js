@@ -9,6 +9,17 @@ const ready = new Map();   // слово → {audio, ipa} | null
 
 const key = w => String(w ?? '').trim().toLowerCase();
 
+// Транскрипции, сохранённые в телефоне: слово → «/əˈtʃiːv/». Видны и без интернета.
+// Приложение загружает их при запуске (loadIpa) и сохраняет новые (onNewIpa).
+const known = new Map();
+let onNew = () => {};
+const okIpa = v => typeof v === 'string' && v.trim() && v.length <= 80;
+export function loadIpa(obj) {
+  for (const [k, v] of Object.entries(obj && typeof obj === 'object' ? obj : {})) if (okIpa(v) && k.length <= 60) known.set(key(k), v);
+}
+export const ipaMap = () => Object.fromEntries(known);
+export function onNewIpa(fn) { onNew = fn; }
+
 // Из ответа словаря: номер записи на Commons (американская, потом британская, потом любая) и транскрипция.
 export function pickPron(data) {
   const entries = Array.isArray(data) ? data : [];
@@ -44,7 +55,11 @@ export function lookup(word) {
   if (ready.has(w)) return Promise.resolve(ready.get(w));
   if (!pending.has(w)) {
     pending.set(w, resolve(w)
-      .then(p => { ready.set(w, p); return p; })
+      .then(p => {
+        ready.set(w, p);
+        if (okIpa(p?.ipa) && known.get(w) !== p.ipa) { known.set(w, p.ipa); onNew(w, p.ipa); } // запомнить в телефоне
+        return p;
+      })
       .catch(() => null) // нет сети — не запоминаем, попробуем в другой раз
       .finally(() => pending.delete(w)));
   }
@@ -95,7 +110,11 @@ export const stop = () => { player?.pause(); globalThis.speechSynthesis?.cancel(
 export function ipaInto(el, word, queued = false) {
   if (!el) return;
   const show = p => { if (p?.ipa && el.isConnected) el.textContent = p.ipa; };
-  if (ready.has(key(word))) return show(ready.get(key(word)));
+  const saved = known.get(key(word));
+  if (saved) show({ ipa: saved }); // уже есть в телефоне — показываем сразу, даже без интернета
+  else if (ready.has(key(word))) show(ready.get(key(word)));
+  // запрос всё равно нужен: он заодно подгружает запись голоса (без сети просто тихо не пройдёт)
+  if (ready.has(key(word))) return;
   if (queued) chain = chain.then(() => lookup(word)).then(show);
   else lookup(word).then(show);
 }

@@ -202,7 +202,7 @@ async function attachImages(setId, dir, map, progress) {
 }
 
 async function exportAll() {
-  const data = JSON.stringify({ app: 'words', v: 1, at: Date.now(), sets, days: meta.days });
+  const data = JSON.stringify({ app: 'words', v: 1, at: Date.now(), sets, days: meta.days, ipa: P.ipaMap() });
   const file = new File([data], `words-${R.dayKey()}.json`, { type: 'application/json' });
   if (navigator.maxTouchPoints > 0 && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') alert('Не получилось: ' + e.message); }
@@ -224,6 +224,8 @@ async function importFile(f) {
   for (const s of data.sets) await save(s);
   meta = { ...meta, days: [...new Set([...meta.days, ...data.days])] };
   await DB.saveMeta(meta);
+  P.loadIpa(data.ipa);
+  await DB.saveIpa(P.ipaMap()).catch(() => {}); // транскрипции — приятное дополнение, их сбой не мешает восстановлению
   alert('Готово!');
   viewHome();
 }
@@ -731,6 +733,10 @@ function viewMatch(set) {
   try {
     [sets, meta] = await Promise.all([DB.allSets(), DB.getMeta()]);
     sets.sort((a, b) => a.created - b.created);
+    P.loadIpa(await DB.getIpa().catch(() => ({})));
+    // Новая транскрипция пришла из словаря — сохраняем в телефоне (пачкой, раз в секунду).
+    let ipaTimer;
+    P.onNewIpa(() => { clearTimeout(ipaTimer); ipaTimer = setTimeout(() => DB.saveIpa(P.ipaMap()).catch(() => {}), 1000); });
   } catch (e) {
     app.innerHTML = `<p class="bad">Не открылась память телефона: ${esc(e.message)}</p>`;
     return;

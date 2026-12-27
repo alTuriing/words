@@ -98,5 +98,8 @@ export function readBackup(obj) {
         })),
     }));
   const days = Array.isArray(obj.days) ? obj.days.filter(d => str(d) && /^\d{4}-\d\d-\d\d$/.test(d)) : [];
-  return { sets, days };
+  // транскрипции: слово → «/əˈtʃiːv/» (только строки разумной длины)
+  const ipa = Object.fromEntries(Object.entries(obj.ipa && typeof obj.ipa === 'object' && !Array.isArray(obj.ipa) ? obj.ipa : {})
+    .filter(([k, v]) => k.length <= 60 && str(v) && v.trim() && v.length <= 80));
+  return { sets, days, ipa };
 }

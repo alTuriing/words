@@ -40,6 +40,9 @@ export const saveSet = set => tx('sets', 'readwrite', s => s.put(set));
 export const deleteSet = id => tx('sets', 'readwrite', s => s.delete(id));
 export const getMeta = () => tx('meta', 'readonly', s => s.get('main')).then(m => m ?? { id: 'main', days: [] });
 export const saveMeta = m => tx('meta', 'readwrite', s => s.put(m));
+// Транскрипции слов отдельной записью — не мешают сохранению наборов.
+export const getIpa = () => tx('meta', 'readonly', s => s.get('ipa')).then(m => m?.map ?? {});
+export const saveIpa = map => tx('meta', 'readwrite', s => s.put({ id: 'ipa', map }));
 
 // Просим браузер не чистить наши данные сам.
 navigator.storage?.persist?.();

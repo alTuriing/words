@@ -420,6 +420,44 @@ test('подсказки перевода: Викисловарь, иначе My
   } finally { globalThis.fetch = orig; }
 });
 
+test('транскрипции в телефоне: показываются без сети, новые сохраняются, переживают копию', async () => {
+  const P = await import('../pron.js');
+  const { readFileSync } = await import('node:fs');
+  const raw = n => readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url), 'utf8');
+  const orig = globalThis.fetch;
+  const saved = [];
+  P.onNewIpa((w, ipa) => saved.push([w, ipa]));
+  try {
+    // 1) без сети, но транскрипция уже сохранена — видна сразу и без запросов
+    let fetched = 0;
+    globalThis.fetch = async () => { fetched++; throw new Error('offline'); };
+    P.loadIpa({ Ostrich: '/ˈɒstrɪtʃ/', bad: 5, long: 'x'.repeat(200) });
+    const el = { isConnected: true, textContent: '' };
+    P.ipaInto(el, 'ostrich');
+    assert.equal(el.textContent, '/ˈɒstrɪtʃ/', 'без сети сохранённая транскрипция видна');
+    await new Promise(r => setTimeout(r, 10));
+    assert.ok(fetched > 0, 'запрос за записью голоса всё равно ушёл (без сети — тихо не прошёл)');
+    assert.equal(el.textContent, '/ˈɒstrɪtʃ/', 'неудачный запрос транскрипцию не стёр');
+    const m = P.ipaMap();
+    assert.equal(m.ostrich, '/ˈɒstrɪtʃ/', 'ключи строчными');
+    assert.ok(!('bad' in m) && !('long' in m) && !('Ostrich' in m), 'мусор не загружаем');
+    // 2) с сетью — новая транскрипция из словаря запоминается и отдаётся приложению на сохранение
+    globalThis.fetch = async url => new Response(raw(String(url).includes('commons') ? 'commons_1755100' : 'reliable'));
+    const el2 = { isConnected: true, textContent: '' };
+    P.ipaInto(el2, 'reliable');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(el2.textContent, '/ɹɪˈlaɪəbəl/');
+    assert.deepEqual(saved.at(-1), ['reliable', '/ɹɪˈlaɪəbəl/']);
+    assert.equal(P.ipaMap().reliable, '/ɹɪˈlaɪəbəl/');
+    // 3) резервная копия
+    const back = S.readBackup(JSON.parse(JSON.stringify({ app: 'words', sets: [], ipa: { ...P.ipaMap(), evil: { x: 1 }, arr: [1] } })));
+    assert.equal(back.ipa.reliable, '/ɹɪˈlaɪəbəl/');
+    assert.equal(back.ipa.ostrich, '/ˈɒstrɪtʃ/');
+    assert.ok(!('evil' in back.ipa) && !('arr' in back.ipa), 'не-строки из файла отброшены');
+    assert.deepEqual(S.readBackup({ app: 'words', sets: [] }).ipa, {}, 'старая копия без транскрипций — тоже ок');
+  } finally { globalThis.fetch = orig; P.onNewIpa(() => {}); }
+});
+
 test('«Пары»: без одинаковых плиток', () => {
   const cards = [
     { id: '1', term: 'bank', def: 'банк' }, { id: '2', term: 'bank', def: 'берег' },
