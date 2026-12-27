@@ -1,0 +1,19 @@
+{
+ "queries": [
+  "ancient relic artifact", "smoked herring", "first aid kit", "deer", "arrow in target",
+  "plague doctor mask", "liquid foundation makeup", "poppy seed bun", "reading pile of books", "handing cup of coffee",
+  "shopping receipt", "hunched posture", "forgetful thinking", "coins jar", "tip jar",
+  "raised hand", "question mark", "lego bricks", "peasants painting", "cabbage",
+  "buckwheat porridge", "morning routine", "floppy disk", "measuring tape", "chess pawn",
+  "file folder", "fresh newspaper", "pedestrian walking past", "growing plant coins", "lifebuoy",
+  "kneeling knight", "storyboard", "pike fish", "piggy bank", "sparrow",
+  "thumbs up", "burnt toast", "stamp collection", "domino effect", "gargoyle",
+  "judas kiss", "fishing lure", "surprised face", "spilled coffee", "judge gavel",
+  "garden gnome", "single red apple", "sulking child", "japanese bow greeting", "planner",
+  "umbrella rain", "compass", "road distance sign", "teal color", "repair tools",
+  "referee whistle", "mind the gap", "baby bird nest", "writing a note", "memorial candle",
+  "moose", "fortress", "cliff jump", "high jump", "handshake",
+  "parliament building", "highlighter", "high five", "ceiling", "headache"
+ ],
+ "pick": {"12": 7, "19": 4, "20": 1, "30": 3, "46": 1, "48": 1, "54": 3, "60": 4, "65": 3, "67": 5, "68": 1, "27": 7, "49": 2, "58": 2, "59": 2}
+}

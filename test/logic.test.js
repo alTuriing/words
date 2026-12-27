@@ -82,6 +82,30 @@ test('картинки готового набора: на все 70 слов, �
   assert.equal(set.cards.find(c => c.id === herring.id).noImg, undefined, 'поставил новое фото — отметка снята');
 });
 
+test('все готовые наборы: слова распознаются, без повторов, картинка на каждое слово', async () => {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const read = p => readFileSync(new URL(`../sets/${p}`, import.meta.url), 'utf8');
+  const idx = JSON.parse(read('index.json'));
+  const expect = { 'quizlet-1.txt': 70, 'quizlet-2.txt': 35 };
+  for (const r of idx) {
+    const { cards, bad } = S.parseList(read(r.file));
+    assert.deepEqual(bad, [], `${r.file}: все строки поняты`);
+    if (expect[r.file]) assert.equal(cards.length, expect[r.file], `${r.file}: число слов`);
+    assert.equal(new Set(cards.map(c => L.norm(c.term))).size, cards.length, `${r.file}: без повторов`);
+    if (!r.images) continue;
+    const map = JSON.parse(read(`img/${r.images}/index.json`));
+    const todo = S.imagesToAdd(cards.reduce((s, c) => S.addCard(s, c.term, c.def), S.newSet('x')), map);
+    assert.equal(todo.length, cards.length, `${r.file}: картинка на каждое слово`);
+    for (const t of todo) assert.ok(existsSync(new URL(`../sets/img/${r.images}/${t.file}`, import.meta.url)), `${r.images}/${t.file}`);
+  }
+  // в новом наборе: фразы и слова-обороты принимаются как ответ
+  const q2 = S.parseList(read('quizlet-2.txt')).cards;
+  const t = term => q2.find(c => c.term === term).term;
+  assert.ok(L.isCorrect('drag', t('to drag')));
+  assert.ok(L.isCorrect('In 2 hours', t('in 2 hours')));
+  assert.ok(L.isCorrect('my g', t('my G')));
+});
+
 test('набор: добавить, исправить, удалить, фото', () => {
   let s = S.newSet('  Мой   набор ');
   assert.equal(s.title, 'Мой набор');

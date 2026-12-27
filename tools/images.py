@@ -1,53 +1,150 @@
 """Подбор картинок к готовому набору из Openverse (изображения со свободными лицензиями).
 
-Запуск:  python tools/images.py            — искать (с кэшем) и скачать всё, чего ещё нет
-         python tools/images.py --sheet    — собрать листы-превью для просмотра глазами
-Выбор другой картинки: PICK[n] = номер результата поиска (0 — первый), затем удалить файл и запустить снова.
+Запуск:  python tools/images.py quizlet-2           — искать (с кэшем) и скачать всё, чего ещё нет
+         python tools/images.py quizlet-2 --sheet   — собрать листы-превью для просмотра глазами
+Что искать — tools/queries/<набор>.json: "queries" — по запросу на каждое слово набора (по порядку),
+"pick" — {"n": номер результата}, если первый не подошёл; затем удалить картинку и запустить снова.
 """
-import html, json, sys, time, urllib.parse, urllib.request
+import html, json, re, sys, time, urllib.error, urllib.parse, urllib.request
 from io import BytesIO
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(__file__).resolve().parent.parent
-SET = ROOT / 'sets' / 'quizlet-1.txt'
-OUT = ROOT / 'sets' / 'img' / 'quizlet-1'
-CACHE = Path(__file__).resolve().parent / 'cache'
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
+NAME = next((a for a in sys.argv[1:] if not a.startswith('-')), 'quizlet-1')
+SET = ROOT / 'sets' / f'{NAME}.txt'
+OUT = ROOT / 'sets' / 'img' / NAME
+CACHE = TOOLS / 'cache' / NAME
 UA = {'User-Agent': 'words-flashcards/1.0 (personal study app)'}
 
-# Что искать для каждого слова (по порядку набора). Для абстрактных — понятный образ.
-QUERIES = [
-    'ancient relic artifact', 'smoked herring', 'first aid kit', 'deer', 'arrow in target',
-    'plague doctor mask', 'liquid foundation makeup', 'poppy seed bun', 'reading pile of books', 'handing cup of coffee',
-    'shopping receipt', 'hunched posture', 'forgetful thinking', 'coins jar', 'tip jar',
-    'raised hand', 'question mark', 'lego bricks', 'peasants painting', 'cabbage',
-    'buckwheat porridge', 'morning routine', 'floppy disk', 'measuring tape', 'chess pawn',
-    'file folder', 'fresh newspaper', 'pedestrian walking past', 'growing plant coins', 'lifebuoy',
-    'kneeling knight', 'storyboard', 'pike fish', 'piggy bank', 'sparrow',
-    'thumbs up', 'burnt toast', 'stamp collection', 'domino effect', 'gargoyle',
-    'judas kiss', 'fishing lure', 'surprised face', 'spilled coffee', 'judge gavel',
-    'garden gnome', 'single red apple', 'sulking child', 'japanese bow greeting', 'planner',
-    'umbrella rain', 'compass', 'road distance sign', 'teal color', 'repair tools',
-    'referee whistle', 'mind the gap', 'baby bird nest', 'writing a note', 'memorial candle',
-    'moose', 'fortress', 'cliff jump', 'high jump', 'handshake',
-    'parliament building', 'highlighter', 'high five', 'ceiling', 'headache',
-]
-PICK = {12: 7, 19: 4, 20: 1, 30: 3, 46: 1, 48: 1, 54: 3, 60: 4, 65: 3, 67: 5, 68: 1, 27: 7, 49: 2, 58: 2, 59: 2}  # n (с 1) → номер результата, если первый не подошёл
+_cfg = json.loads((TOOLS / 'queries' / f'{NAME}.json').read_text(encoding='utf-8'))
+QUERIES = _cfg['queries']  # для абстрактных слов — понятный образ
+PICK = {int(k): v for k, v in _cfg.get('pick', {}).items()}
 
 
 def terms():
     return [line.split('\t')[0] for line in SET.read_text(encoding='utf-8').splitlines() if line.strip()]
 
 
+_openverse_off = False  # без ключа Openverse даёт 10 поисков в день — дальше ищем на Wikimedia Commons
+
+
+def openverse(n, q):
+    url = 'https://api.openverse.org/v1/images/?' + urllib.parse.urlencode({'q': q, 'page_size': 12})
+    for attempt in range(6):
+        try:
+            data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30))
+            time.sleep(3.5)  # не чаще ~20 запросов в минуту
+            return data['results']
+        except urllib.error.HTTPError as e:
+            wait = int(e.headers.get('Retry-After') or 60)
+            if e.code != 429 or wait > 600 or attempt == 5:
+                raise
+            print(f'  {n:02} Openverse просит подождать {wait} с')
+            time.sleep(wait)
+
+
+def strip_tags(s):
+    return html.unescape(re.sub(r'<[^>]+>', '', str(s or ''))).strip()
+
+
+def commons(q):
+    """Поиск фото на Wikimedia Commons; результат в том же виде, что у Openverse."""
+    url = 'https://commons.wikimedia.org/w/api.php?' + urllib.parse.urlencode({
+        'action': 'query', 'format': 'json', 'generator': 'search', 'gsrnamespace': 6, 'gsrlimit': 12,
+        'gsrsearch': f'{q} filetype:bitmap', 'prop': 'imageinfo', 'iiprop': 'url|extmetadata',
+        'iiurlwidth': 500})  # Wikimedia отдаёт только стандартные размеры превью (330, 500, 960…)
+    for attempt in range(8):
+        try:
+            data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30))
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 7:
+                raise
+            data = {'error': {'code': 'http-429'}}
+        if 'error' not in data:  # «поиск перегружен» — это не «ничего не найдено»: ждём и повторяем
+            break
+        if attempt == 7:
+            raise RuntimeError(f'Wikimedia: {data["error"].get("code")}')
+        print(f'  Wikimedia занята ({data["error"].get("code")}), жду {15 * (attempt + 1)} с')
+        time.sleep(15 * (attempt + 1))
+    pages = data.get('query', {}).get('pages', {})
+    out = []
+    for p in sorted(pages.values(), key=lambda p: p.get('index', 0)):
+        ii = (p.get('imageinfo') or [{}])[0]
+        meta = ii.get('extmetadata', {})
+        if not ii.get('thumburl'):
+            continue
+        out.append({'url': ii['thumburl'], 'title': strip_tags(meta.get('ObjectName', {}).get('value')) or p['title'][5:],
+                    'creator': strip_tags(meta.get('Artist', {}).get('value')),
+                    'license': strip_tags(meta.get('LicenseShortName', {}).get('value')), 'license_version': '',
+                    'foreign_landing_url': ii.get('descriptionurl')})
+    time.sleep(3)  # бережно к чужому серверу
+    return out
+
+
+def get_json(url):
+    for attempt in range(6):
+        try:
+            return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30))
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 5:
+                raise
+            wait = min(int(e.headers.get('Retry-After') or 0) or 20 * (attempt + 1), 180)
+            print(f'  Википедия просит подождать {wait} с')
+            time.sleep(wait)
+
+
+def wiki(title):
+    """Главная картинка статьи английской Википедии (только со свободной лицензией) — без поиска."""
+    api = 'https://en.wikipedia.org/w/api.php?'
+    pages = get_json(api + urllib.parse.urlencode({'action': 'query', 'format': 'json', 'titles': title, 'redirects': 1,
+                                                   'prop': 'pageimages', 'piprop': 'name', 'pilicense': 'free'}))['query']['pages']
+    name = next(iter(pages.values())).get('pageimage')
+    if not name:
+        return []
+    info = get_json('https://commons.wikimedia.org/w/api.php?' + urllib.parse.urlencode({
+        'action': 'query', 'format': 'json', 'titles': f'File:{name}', 'prop': 'imageinfo',
+        'iiprop': 'url|extmetadata', 'iiurlwidth': 500}))['query']['pages']
+    ii = (next(iter(info.values())).get('imageinfo') or [{}])[0]
+    meta = ii.get('extmetadata', {})
+    time.sleep(4)  # бережно к чужому серверу
+    if not ii.get('thumburl'):
+        return []
+    return [{'url': ii['thumburl'], 'title': strip_tags(meta.get('ObjectName', {}).get('value')) or name,
+             'creator': strip_tags(meta.get('Artist', {}).get('value')),
+             'license': strip_tags(meta.get('LicenseShortName', {}).get('value')), 'license_version': '',
+             'foreign_landing_url': ii.get('descriptionurl')}]
+
+
 def search(n, q):
+    global _openverse_off
     f = CACHE / f'{n:02}.json'
     if f.exists():
         return json.loads(f.read_text(encoding='utf-8'))
-    url = 'https://api.openverse.org/v1/images/?' + urllib.parse.urlencode({'q': q, 'page_size': 12})
-    data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30))
-    f.write_text(json.dumps(data['results'], ensure_ascii=False), encoding='utf-8')
-    time.sleep(3.5)  # анонимный лимит Openverse — не чаще ~20 запросов в минуту
-    return data['results']
+    results = None
+    if q.startswith('wiki:'):  # «wiki:Статья» — картинка статьи Википедии
+        results = wiki(q[5:])
+    elif not _openverse_off:
+        try:
+            results = openverse(n, q)
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            _openverse_off = True
+            print('  Openverse исчерпал дневной лимит — дальше ищу на Wikimedia Commons')
+    if results is None:
+        results = commons(q)
+    if results:  # пустой ответ не запоминаем — в другой раз поищем снова
+        f.write_text(json.dumps(results, ensure_ascii=False), encoding='utf-8')
+    return results
+
+
+def license_text(r):
+    lic = str(r.get('license') or '')
+    if not lic or ' ' in lic or lic.lower().startswith(('cc', 'public')):  # Commons даёт уже готовое «CC BY-SA 4.0»
+        return lic or 'свободная лицензия'
+    return f"CC {lic.upper()} {r.get('license_version') or ''}".strip()
 
 
 def fetch_image(url):
@@ -58,10 +155,10 @@ def fetch_image(url):
 
 
 def main():
-    CACHE.mkdir(exist_ok=True)
+    CACHE.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     ts = terms()
-    assert len(ts) == len(QUERIES) == 70, (len(ts), len(QUERIES))
+    assert len(ts) == len(QUERIES), f'слов {len(ts)}, запросов {len(QUERIES)} — должно совпадать'
     credits = json.loads((OUT / 'credits.json').read_text(encoding='utf-8')) if (OUT / 'credits.json').exists() else {}
     for n, (term, q) in enumerate(zip(ts, QUERIES), 1):
         dst = OUT / f'{n:02}.jpg'
@@ -75,7 +172,7 @@ def main():
                 print(f'  {n:02} пропуск: {e}')
                 continue
             credits[f'{n:02}'] = {'term': term, 'title': r.get('title'), 'creator': r.get('creator'),
-                                  'license': f"CC {r.get('license', '').upper()} {r.get('license_version') or ''}".strip(),
+                                  'license': license_text(r),
                                   'source': r.get('foreign_landing_url')}
             print(f'{n:02} {term:<24} ← {q}')
             break
@@ -83,7 +180,7 @@ def main():
             print(f'{n:02} {term}: НЕ НАЙДЕНО')
     (OUT / 'credits.json').write_text(json.dumps(credits, ensure_ascii=False, indent=1), encoding='utf-8')
     # Перечень для приложения: слово → файл (по слову, а не по порядку — набор мог измениться).
-    (OUT / 'index.json').write_text(json.dumps({ts[n - 1]: f'{n:02}.jpg' for n in range(1, 71) if (OUT / f'{n:02}.jpg').exists()},
+    (OUT / 'index.json').write_text(json.dumps({ts[n - 1]: f'{n:02}.jpg' for n in range(1, len(ts) + 1) if (OUT / f'{n:02}.jpg').exists()},
                                                ensure_ascii=False, indent=1), encoding='utf-8')
     # Авторы и лицензии — лицензии CC требуют указывать источник.
     esc = lambda s: html.escape(str(s or ''))
@@ -100,10 +197,10 @@ def main():
 def sheet():
     ts = terms()
     font = ImageFont.truetype('arial.ttf', 18)
-    for page in range(0, 70, 20):
+    for page in range(0, len(ts), 20):
         canvas = Image.new('RGB', (5 * 220, 4 * 250), 'white')
         d = ImageDraw.Draw(canvas)
-        for i, n in enumerate(range(page + 1, min(page + 21, 71))):
+        for i, n in enumerate(range(page + 1, min(page + 21, len(ts) + 1))):
             x, y = (i % 5) * 220, (i // 5) * 250
             p = OUT / f'{n:02}.jpg'
             if p.exists():
